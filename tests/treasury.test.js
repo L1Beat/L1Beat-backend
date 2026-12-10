@@ -26,15 +26,23 @@ const VANECK = {
   HoldingsList: [{ AsOfDate: '2026-10-29T00:00:00', Holdings: [{ HoldingName: 'Avax', Shares: '2,075,545' }] }]
 };
 const BITWISE_DATA = {
-  fundDetails: {
-    netAssets: 22377720.94,
-    stakingMetrics: { currentPercentageOfAssetsStaked: 0.7002, targetPercentageOfAssetsStaked: 0.7 }
+  ticker: 'BAVA',
+  details: { asOfDate: '2026-10-29', netAssets: 22377720.94, nav: { value: 24.06 } },
+  holdings: {
+    asOfDate: '2026-10-30',
+    basket: [{ name: 'AVALANCHE', ticker: 'AVAX', assetInTrust: 2670358.45 }]
   },
-  holdings: { asOfDate: '2026-10-30', basket: [{ companyName: 'AVALANCHE', shares: 2670358.45 }] },
-  navAndMarketPrice: { nav: 24.06 }
+  staking: { currentPercentageOfAssetsStaked: 0.7002, targetPercentageOfAssetsStaked: 0.7 }
 };
-const bitwisePage = data => '<html><script id="__NEXT_DATA__" type="application/json">'
-  + JSON.stringify({ props: { pageProps: { fundData: { data } } } }) + '</script></html>';
+// A Next.js App Router page: the fund data sits in the RSC payload, pushed to
+// self.__next_f in chunks that can split it anywhere.
+const bitwisePage = data => {
+  const rsc = '7c:["$","$L96","x",{"fund":{"kind":"available","ticker":"BAVA","aggregate":'
+    + JSON.stringify(data) + '}}]\n';
+  const half = Math.floor(rsc.length / 2);
+  const push = s => `<script>self.__next_f.push([1,${JSON.stringify(s)}])</script>`;
+  return `<html><body>${push(rsc.slice(0, half))}${push(rsc.slice(half))}</body></html>`;
+};
 // A minimal .xlsx: a zip (stored, not deflated) of the XML parts the service
 // reads. Sheet 1 uses shared strings and sheet 3 inline strings, as the
 // service handles both.
@@ -98,7 +106,7 @@ const COINGECKO_COIN = {
 function sources(overrides = {}) {
   const responses = {
     vaneck: VANECK,
-    bavaetf: bitwisePage(BITWISE_DATA),
+    bitwiseetfs: bitwisePage(BITWISE_DATA),
     'product-performance': GRAYSCALE_XLSX,
     public_treasury: COINGECKO_TREASURY,
     'coins/avalanche-2': COINGECKO_COIN,
@@ -230,7 +238,7 @@ describe('treasuryService.updateAll + getLatest', () => {
     }
     sources({
       vaneck: new Error('Request failed with status code 503'),
-      bavaetf: bitwisePage({ ...BITWISE_DATA, holdings: { basket: [{ companyName: 'AVALANCHE', shares: 0 }] } })
+      bitwiseetfs: bitwisePage({ ...BITWISE_DATA, holdings: { basket: [{ name: 'AVALANCHE', assetInTrust: 0 }] } })
     });
     await treasuryService.updateAll();
     const body = await treasuryService.getLatest();
@@ -239,6 +247,33 @@ describe('treasuryService.updateAll + getLatest', () => {
     expect(holder(body, 'bitwise-bava')).toMatchObject({ avax_held: 2670358.45, as_of: '2026-10-30' });
     // Carried forward into today's row, so history has no gap.
     expect(snapshots.get(`vaneck-vavx:${TODAY}`)).toMatchObject({ avax_held: 2075545, as_of: '2026-10-29' });
+    // Read successfully moments ago, so not stale yet.
+    expect(holder(body, 'vaneck-vavx').stale).toBe(false);
+  });
+
+  it('flags a live holder stale once its source has failed for over 48 hours', async () => {
+    sources();
+    await treasuryService.updateAll();
+    let body = await treasuryService.getLatest();
+    for (const h of body.holders) {
+      expect(h.stale).toBe(false);
+      if (h.source === 'live') expect(Date.parse(h.fetched_at)).toBeGreaterThan(Date.now() - 60000);
+      else expect(h.fetched_at).toBeNull();
+    }
+
+    // Last good read three days ago, and VanEck still failing.
+    const old = new Date(Date.now() - 72 * 60 * 60 * 1000);
+    for (const [key, s] of [...snapshots]) {
+      snapshots.delete(key);
+      snapshots.set(`${s.holderId}:2026-01-01`, { ...s, date: '2026-01-01', ...(s.fetched_at && { fetched_at: old }) });
+    }
+    sources({ vaneck: new Error('Request failed with status code 503') });
+    await treasuryService.updateAll();
+    body = await treasuryService.getLatest();
+
+    expect(holder(body, 'vaneck-vavx')).toMatchObject({ avax_held: 2075545, stale: true, fetched_at: old.toISOString() });
+    expect(holder(body, 'bitwise-bava').stale).toBe(false);
+    expect(holder(body, 'avat')).toMatchObject({ source: 'manual', stale: false, fetched_at: null });
   });
 
   it('returns null, not 0, for a live holder that has never been fetched', async () => {

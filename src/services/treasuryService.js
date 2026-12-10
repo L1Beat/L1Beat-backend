@@ -14,7 +14,7 @@ const REQUEST_TIMEOUT_MS = 15000;
 const HEADERS = { 'User-Agent': 'l1beat-backend' };
 
 const VANECK_URL = 'https://www.vaneck.com/Main/FundDatasetBlock/Get/?blockId=353069&pageId=353872&ticker=VAVX';
-const BITWISE_URL = 'https://bavaetf.com/';
+const BITWISE_URL = 'https://www.bitwiseetfs.com/single-asset/bava';
 // Grayscale's fund page sits behind a bot checkpoint; the daily performance
 // spreadsheet it links to is served straight from S3. The "-33" file holds
 // the recent history only, so it stays small.
@@ -120,6 +120,42 @@ function rowsToObjects(rows) {
   return data.map(r => Object.fromEntries(header.map((h, i) => [h, r[i]])));
 }
 
+// ---------- Next.js App Router pages ----------
+
+// The RSC payload of a page: the strings pushed to self.__next_f, joined.
+function nextFlightPayload(html) {
+  return [...html.matchAll(/self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)/g)]
+    .map(m => JSON.parse(m[1]))
+    .join('');
+}
+
+// Every JSON object that follows `key` in `text`, parsed. Objects that
+// don't parse (RSC references inside them) are skipped.
+function jsonObjectsAfter(text, key) {
+  const objects = [];
+  for (let i = text.indexOf(key); i >= 0; i = text.indexOf(key, i + 1)) {
+    const start = text.indexOf('{', i + key.length);
+    if (start < 0) break;
+    let depth = 0;
+    let inString = false;
+    for (let j = start; j < text.length; j++) {
+      const c = text[j];
+      if (inString) {
+        if (c === '\\') j++;
+        else if (c === '"') inString = false;
+      } else if (c === '"') {
+        inString = true;
+      } else if (c === '{') {
+        depth++;
+      } else if (c === '}' && --depth === 0) {
+        try { objects.push(JSON.parse(text.slice(start, j + 1))); } catch { /* not plain JSON */ }
+        break;
+      }
+    }
+  }
+  return objects;
+}
+
 const fetchers = {
   async vaneck() {
     const data = await get(VANECK_URL);
@@ -137,20 +173,20 @@ const fetchers = {
   },
 
   // The fund page is a Next.js app; its data is in the __NEXT_DATA__ script.
+  // The fund page embeds its data in the Next.js RSC payload: the BAVA
+  // "aggregate" object holds details (NAV, net assets), holdings and staking.
   async bitwise() {
-    const html = await get(BITWISE_URL, { responseType: 'text' });
-    const match = String(html).match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/);
-    if (!match) throw new Error('no __NEXT_DATA__ on the page');
-    const data = JSON.parse(match[1])?.props?.pageProps?.fundData?.data;
-    const avax = data?.holdings?.basket?.find(h => /avalanche|avax/i.test(h?.companyName || ''));
-    const staking = data?.fundDetails?.stakingMetrics;
+    const html = String(await get(BITWISE_URL, { responseType: 'text' }));
+    const data = jsonObjectsAfter(nextFlightPayload(html), '"aggregate":').find(o => o?.ticker === 'BAVA');
+    if (!data) throw new Error('no BAVA fund data on the page');
+    const avax = data.holdings?.basket?.find(h => /avalanche|avax/i.test(`${h?.name} ${h?.ticker}`));
     return {
-      avax_held: parseNumber(avax?.shares),
-      aum_usd: parseNumber(data?.fundDetails?.netAssets),
-      nav_per_share: parseNumber(data?.navAndMarketPrice?.nav),
-      staking_pct: ratioToPct(staking?.currentPercentageOfAssetsStaked),
-      staking_max_pct: ratioToPct(staking?.targetPercentageOfAssetsStaked),
-      as_of: data?.holdings?.asOfDate || data?.fundDetails?.asOfDate || null,
+      avax_held: parseNumber(avax?.assetInTrust),
+      aum_usd: parseNumber(data.details?.netAssets),
+      nav_per_share: parseNumber(data.details?.nav?.value),
+      staking_pct: ratioToPct(data.staking?.currentPercentageOfAssetsStaked),
+      staking_max_pct: ratioToPct(data.staking?.targetPercentageOfAssetsStaked),
+      as_of: data.holdings?.asOfDate || data.details?.asOfDate || null,
       source_url: BITWISE_URL
     };
   },
@@ -200,8 +236,10 @@ async function currentFigures(holder) {
     if (!(figures.avax_held > 0)) {
       throw new Error(`avax_held is ${figures.avax_held}`);
     }
-    return { ...figures, source: 'live' };
+    return { ...figures, source: 'live', fetched_at: new Date() };
   } catch (error) {
+    // The carried-forward row keeps the last good fetched_at, so the holder
+    // shows as stale once that is older than STALE_AFTER_MS.
     const last = await TreasurySnapshot.findOne({ holderId: holder.id }).sort({ date: -1 }).lean();
     logger.warn(`[Treasuries] ${holder.id} fetch failed; ${last ? `keeping ${last.as_of}` : 'no earlier figure'}`, {
       error: error.message
@@ -251,6 +289,10 @@ async function updateAll() {
 
 const sum = values => values.reduce((total, v) => total + v, 0);
 
+// A live holder is stale when its source hasn't been read successfully for
+// this long (updates run every 6 hours), so its figure is the last good one.
+const STALE_AFTER_MS = 48 * 60 * 60 * 1000;
+
 async function getLatest() {
   const [snapshots, market] = await Promise.all([
     Promise.all(holders.map(h => TreasurySnapshot.findOne({ holderId: h.id }).sort({ date: -1 }).lean())),
@@ -259,6 +301,8 @@ async function getLatest() {
 
   const rows = holders.map((holder, i) => {
     const s = snapshots[i] || {};
+    const source = s.source ?? (holder.manual ? 'manual' : 'live');
+    const fetchedAt = source === 'live' && s.fetched_at ? new Date(s.fetched_at) : null;
     return {
       id: holder.id,
       name: holder.name,
@@ -273,7 +317,9 @@ async function getLatest() {
       staking_pct: s.staking_pct ?? null,
       staking_max_pct: s.staking_max_pct ?? holder.staking_max_pct ?? null,
       as_of: s.as_of ?? null,
-      source: s.source ?? (holder.manual ? 'manual' : 'live'),
+      source,
+      fetched_at: fetchedAt ? fetchedAt.toISOString() : null,
+      stale: source === 'live' && (!fetchedAt || Date.now() - fetchedAt.getTime() > STALE_AFTER_MS),
       source_url: s.source_url ?? null,
       website_url: holder.website_url
     };
@@ -329,6 +375,7 @@ module.exports = {
   getLatest,
   getHistory,
   // Exported for tests.
+  fetchers,
   parseNumber,
   parseCompactUsd
 };

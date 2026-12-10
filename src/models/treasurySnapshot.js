@@ -31,6 +31,9 @@ const treasurySnapshotSchema = new mongoose.Schema({
     required: true
   },
   source_url: String,
+  // Live holders: when the source was last read successfully. A failed fetch
+  // carries this forward unchanged.
+  fetched_at: Date,
   lastUpdated: {
     type: Date,
     default: Date.now

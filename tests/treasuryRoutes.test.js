@@ -48,7 +48,7 @@ describe('Treasury Endpoints', () => {
       'id', 'name', 'ticker', 'exchange', 'kind', 'sponsor',
       'avax_held', 'aum_usd', 'nav_per_share',
       'staking_pct', 'staking_max_pct', 'sponsor_fee_pct',
-      'as_of', 'source', 'source_url', 'website_url'
+      'as_of', 'source', 'source_url', 'website_url', 'fetched_at', 'stale'
     ];
     const TOTAL_FIELDS = [
       'treasury_avax', 'etf_avax', 'combined_avax', 'treasury_count', 'etf_count',

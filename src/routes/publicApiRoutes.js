@@ -39,7 +39,9 @@ const HOLDER_SCHEMA = {
   as_of: nullable(str('Date the figure is valid for, as given by the source (UTC). For a report, its reporting date; for CoinGecko, the day it was read.', { format: 'date' })),
   source: str('"live": read automatically from the fund or CoinGecko every 6 hours. "manual": entered from the holder\'s latest report.', { enum: ['live', 'manual'] }),
   source_url: nullable(str('Where the figure comes from.', { format: 'uri' })),
-  website_url: nullable(str('Holder\'s website.', { format: 'uri' }))
+  website_url: nullable(str('Holder\'s website.', { format: 'uri' })),
+  fetched_at: nullable(str('Live holders: when the source was last read successfully (UTC). Null for manual holders.', { format: 'date-time' })),
+  stale: { type: 'boolean', description: 'True when a live source has not been read successfully for over 48 hours, so the figures are the last good ones. Always false for manual holders.' }
 };
 
 const TOTALS_SCHEMA = {

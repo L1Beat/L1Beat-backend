@@ -85,7 +85,7 @@ const holders = [
     kind: 'etf',
     sponsor: 'Bitwise',
     sponsor_fee_pct: 0.34,
-    website_url: 'https://bavaetf.com',
+    website_url: 'https://www.bitwiseetfs.com/single-asset/bava',
     live: 'bitwise'
   }
 ];
