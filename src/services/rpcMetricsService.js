@@ -9,10 +9,12 @@ const ActiveAddresses = require('../models/activeAddresses');
 const RpcDayAddresses = require('../models/rpcDayAddresses');
 const RpcTxCountState = require('../models/rpcTxCountState');
 const Chain = require('../models/chain');
+const { RPC_EXCLUDED_CHAINS } = require('../config/rpcCounting');
 const logger = require('../utils/logger');
 const tpsService = require('./tpsService');
 
-// Daily metrics for chains the metrics API doesn't cover (it returns 404),
+// Daily metrics for chains the metrics API doesn't cover (it returns 404, or
+// data it stopped updating),
 // counted from the chain's own public RPC and stored in the same collections
 // as the metrics API's rows, with source 'rpc'. TPS derivation and the metric
 // routes then work unchanged. Per UTC day, matching the metrics API (checked
@@ -35,7 +37,8 @@ const tpsService = require('./tpsService');
 //
 // Newest days first: live counting starts at yesterday and keeps up with the
 // head; leftover time in a run counts older days back to BACKFILL_DAYS, or to
-// the chain's first block if it is younger: days before it get no rows. Progress
+// the chain's first block if it is younger: days before it get no rows. For a
+// chain the metrics API used to cover, it stops at the API's newest day. Progress
 // is kept in RpcTxCountState and a UTC day is written once all of its blocks
 // are counted. A day's addresses seen so far are kept in RpcDayAddresses, so
 // a day counted across several runs still counts each address once.
@@ -314,11 +317,11 @@ async function findFirstBlockAtOrAfter(url, ts, head) {
   return lo;
 }
 
-// The metric rows for one counted day; `activeAddresses` is how many distinct
-// addresses its blocks had.
 // Every model dayRows writes to.
 const METRIC_MODELS = [TxCount, GasUsed, MaxTps, FeesPaid, AvgGasPrice, ActiveAddresses];
 
+// The metric rows for one counted day; `activeAddresses` is how many distinct
+// addresses its blocks had.
 function dayRows(day, activeAddresses) {
   const rows = [
     [TxCount, day.tx],
@@ -385,10 +388,10 @@ async function updateChain(chainId, rpcUrl, {
   // feeSource: 'block' or 'tx' (how receipts are fetched), 'none' if neither
   // works; unset until the first block with transactions.
   let { lastBlock, lastTimestamp, dayTimestamp, day, feeSource, backfill = null } = state;
-  // Undefined for a new chain until flush looks it up. A chain counted before
+  // Undefined for a new chain until findApiNewestTxDay looks it up. A chain counted before
   // this was recorded may have had its newest API days relabeled 'rpc', so
   // what looks newest now can be a finished day: recount none.
-  let apiNewestDay = saved.apiNewestDay === undefined && saved.lastBlock != null ? null : saved.apiNewestDay;
+  let apiNewestTxDay = saved.apiNewestTxDay === undefined && saved.lastBlock != null ? null : saved.apiNewestTxDay;
   let backfillDays = state.backfillDays ?? LEGACY_BACKFILL_DAYS;
   let blocksCounted = 0;
   let daysWritten = 0;
@@ -435,17 +438,19 @@ async function updateChain(chainId, rpcUrl, {
     day = newDay(feeSource !== 'none');
   };
 
+  // By txCount, which decides whether a chain is counted from RPC.
+  // Saved before any progress or day is: recounting the API's newest day
+  // labels it 'rpc', so looking it up again would pick the day before.
+  const findApiNewestTxDay = async () => {
+    if (apiNewestTxDay !== undefined) return;
+    const stored = await TxCount.distinct('timestamp', { chainId, source: { $ne: 'rpc' } });
+    const newest = stored.reduce((max, ts) => (max === null || ts > max ? ts : max), null);
+    await RpcTxCountState.updateOne({ chainId }, { $set: { apiNewestTxDay: newest } }, { upsert: true });
+    apiNewestTxDay = newest; // only once saved, so a retry looks it up again
+  };
+
   const flush = async (lastError = null) => {
-    // Saved before any progress or day is: recounting the API's newest day
-    // labels it 'rpc', so looking it up again would pick the day before.
-    if (apiNewestDay === undefined) {
-      const stored = await Promise.all(METRIC_MODELS.map(model =>
-        model.distinct('timestamp', { chainId, source: { $ne: 'rpc' } })
-      ));
-      const newest = stored.flat().reduce((max, ts) => (max === null || ts > max ? ts : max), null);
-      await RpcTxCountState.updateOne({ chainId }, { $set: { apiNewestDay: newest } }, { upsert: true });
-      apiNewestDay = newest; // only once saved, so a retry looks it up again
-    }
+    await findApiNewestTxDay();
 
     // Addresses of days still open go first: the state saved below counts
     // their blocks as done. Days written now don't need theirs kept.
@@ -467,12 +472,14 @@ async function updateChain(chainId, rpcUrl, {
       // Days the metrics API already has stay as they are: RPC counts are
       // defined a little differently (activeAddresses runs lower), so they
       // only fill days the API never covered. The API's newest day may be an
-      // unfinished bucket, so RPC counts that one too.
-      const days = [...pending.keys()].filter(ts => ts !== apiNewestDay);
-      const apiDays = new Map(await Promise.all(METRIC_MODELS.map(async model => [
-        model,
-        new Set(await model.distinct('timestamp', { chainId, timestamp: { $in: days }, source: { $ne: 'rpc' } }))
-      ])));
+      // unfinished bucket, so RPC counts that one too, except for a metric the
+      // API has newer days of.
+      const firstDay = Math.min(...pending.keys());
+      const apiDays = new Map(await Promise.all(METRIC_MODELS.map(async model => {
+        const stored = await model.distinct('timestamp', { chainId, timestamp: { $gte: firstDay }, source: { $ne: 'rpc' } });
+        const newest = Math.max(...stored);
+        return [model, new Set(stored.filter(ts => ts !== apiNewestTxDay || ts < newest))];
+      })));
       const opsByModel = new Map();
       for (const [timestamp, totals] of pending) {
         const activeAddresses = addressSets.has(timestamp) ? addressSets.get(timestamp).size : 0;
@@ -490,9 +497,13 @@ async function updateChain(chainId, rpcUrl, {
       }
       await Promise.all([...opsByModel].map(([model, ops]) => model.bulkWrite(ops, { ordered: false })));
       daysWritten += pending.size;
+      // TPS is derived from txCount; keep it in step as each day lands, back
+      // to the oldest one written.
+      const oldestWritten = Math.min(...pending.keys());
       pending.clear();
-      // TPS is derived from txCount; keep it in step as each day lands.
-      await tpsService.updateTpsData(chainId);
+      await tpsService.updateTpsData(chainId, {
+        days: Math.max(30, Math.ceil((now - oldestWritten) / DAY_SECONDS))
+      });
     }
     lastSave = Date.now();
     await RpcTxCountState.updateOne(
@@ -558,9 +569,11 @@ async function updateChain(chainId, rpcUrl, {
     const head = await getHead(rpcUrl);
 
     // A new chain, or a state from an older version: start live counting at
-    // yesterday, and backfill from the day before.
+    // yesterday, and backfill from the day before, down to the metrics API's
+    // newest day if it has one: the days before that are already stored.
     if (state.version !== STATE_VERSION) {
-      const floor = today - BACKFILL_DAYS * DAY_SECONDS;
+      await findApiNewestTxDay();
+      const floor = Math.max(today - BACKFILL_DAYS * DAY_SECONDS, apiNewestTxDay ?? 0);
       await RpcDayAddresses.deleteMany({ chainId });
       const start = await findFirstBlockAtOrAfter(rpcUrl, yesterday, head);
       lastBlock = start - 1;
@@ -674,7 +687,7 @@ async function updateChain(chainId, rpcUrl, {
 }
 
 /**
- * Update every chain the metrics API returned 404 for (each has an
+ * Update every chain the metrics API doesn't cover (each has an
  * RpcTxCountState row, created by tpsService.syncDerivedTps). Skips if a
  * previous run is still going. Chains run least recently updated first, so
  * ones a run's deadline cut off go first next time.
@@ -691,7 +704,7 @@ async function updateAllChains(options = {}) {
   running = true;
   try {
     const { deadline = Date.now() + RUN_BUDGET_MS, ...chainOptions } = options;
-    const states = await RpcTxCountState.find().select('chainId lastRunAt').sort({ lastRunAt: 1 }).lean();
+    const states = await RpcTxCountState.find({ chainId: { $nin: RPC_EXCLUDED_CHAINS } }).select('chainId lastRunAt').sort({ lastRunAt: 1 }).lean();
     const chainsById = new Map(
       (await Chain.find({ evmChainId: { $in: states.map(s => Number(s.chainId)) } })
         .select('evmChainId chainName rpcUrl rpcUrls')

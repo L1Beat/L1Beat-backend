@@ -6,10 +6,10 @@ const MaxTps = require('../models/maxTps');
 const FeesPaid = require('../models/feesPaid');
 const AvgGasPrice = require('../models/avgGasPrice');
 const ActiveAddresses = require('../models/activeAddresses');
-const RpcDayAddresses = require('../models/rpcDayAddresses');
 const RpcTxCountState = require('../models/rpcTxCountState');
 const Chain = require('../models/chain');
 const config = require('../config/config');
+const { RPC_EXCLUDED_CHAINS } = require('../config/rpcCounting');
 const logger = require('../utils/logger');
 const createMetricService = require('./metricService');
 
@@ -130,33 +130,36 @@ class TpsService {
   }
 
   /**
-   * Derive TPS after a txCount refresh. A 404 from the metrics API means it
-   * has no series for this chain: hand the chain to rpcMetricsService, which
-   * counts it from the chain's own RPC. The metrics API's earlier rows are
-   * history and stay, quiet (zero) days included. TPS is kept while any
-   * txCount rows remain.
+   * Derive TPS after a txCount refresh. When the metrics API has no series for
+   * this chain (404) or stopped updating it (stale), hand the chain to
+   * rpcMetricsService, which counts it from the chain's own RPC. The metrics API's
+   * earlier rows are history and stay, quiet (zero) days included. TPS is
+   * kept while any txCount rows remain.
    * @param {string} chainId
-   * @param {{ success?: boolean, notFound?: boolean, recordsProcessed?: number }} txCountResult -
+   * @param {{ success?: boolean, notFound?: boolean, stale?: boolean, recordsProcessed?: number }} txCountResult -
    *   Result from txCountService.updateTxCountData
    */
   async syncDerivedTps(chainId, txCountResult) {
     const id = String(chainId);
 
-    if (txCountResult && txCountResult.notFound) {
-      await RpcTxCountState.updateOne({ chainId: id }, { $setOnInsert: { chainId: id } }, { upsert: true });
+    if (txCountResult && (txCountResult.notFound || txCountResult.stale)) {
+      if (!RPC_EXCLUDED_CHAINS.includes(id)) {
+        await RpcTxCountState.updateOne({ chainId: id }, { $setOnInsert: { chainId: id } }, { upsert: true });
+      }
 
       if (await TxCount.countDocuments({ chainId: id }) > 0) {
         const result = await this.updateTpsData(id);
-        return { ...result, notFound: true, source: 'rpc' };
+        return { ...result, notFound: !!txCountResult.notFound, stale: !!txCountResult.stale, source: 'rpc' };
       }
 
       const tpsResult = await TPS.deleteMany({ chainId: id });
-      logger.info(`[TPS Update] Metrics API returned 404 for chain ${id} and it has no txCount rows; removed stale TPS rows`, {
+      logger.info(`[TPS Update] Metrics API does not cover chain ${id} and it has no txCount rows; removed stale TPS rows`, {
         tpsDeleted: tpsResult.deletedCount || 0
       });
       return {
         success: true,
-        notFound: true,
+        notFound: !!txCountResult.notFound,
+        stale: !!txCountResult.stale,
         chainId: id,
         recordsProcessed: 0,
         message: 'No txCount series on the metrics API'
@@ -166,14 +169,14 @@ class TpsService {
     // The metrics API covers this chain again: stop counting it from RPC. Its
     // rows now overwrite the RPC-counted days, so drop their 'rpc' label.
     if (txCountResult && txCountResult.success && txCountResult.recordsProcessed > 0) {
-      const removed = await RpcTxCountState.deleteOne({ chainId: id });
-      if (removed.deletedCount > 0) {
-        await Promise.all([
-          ...[TxCount, GasUsed, MaxTps, FeesPaid, AvgGasPrice, ActiveAddresses].map(model =>
-            model.updateMany({ chainId: id, source: 'rpc' }, { $unset: { source: 1 } })
-          ),
-          RpcDayAddresses.deleteMany({ chainId: id })
-        ]);
+      if (await RpcTxCountState.exists({ chainId: id })) {
+        // The state goes last, so a failed step is retried on the next update.
+        // Its RpcDayAddresses stay: an RPC run still going can save the state
+        // again and needs them, and a new count starts by dropping them.
+        await Promise.all([TxCount, GasUsed, MaxTps, FeesPaid, AvgGasPrice, ActiveAddresses].map(model =>
+          model.updateMany({ chainId: id, source: 'rpc' }, { $unset: { source: 1 } })
+        ));
+        await RpcTxCountState.deleteOne({ chainId: id });
       }
     }
 

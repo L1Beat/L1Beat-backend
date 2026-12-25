@@ -13,6 +13,8 @@ const cumulativeTxCountSchema = new mongoose.Schema({
     type: Number,
     required: true
   },
+  // As in the other metric models; metricService filters on it.
+  source: String,
   lastUpdated: {
     type: Date,
     default: Date.now
