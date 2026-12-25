@@ -385,6 +385,7 @@ async function updateChain(chainId, rpcUrl, {
   // feeSource: 'block' or 'tx' (how receipts are fetched), 'none' if neither
   // works; unset until the first block with transactions.
   let { lastBlock, lastTimestamp, dayTimestamp, day, feeSource, backfill = null } = state;
+  let { apiNewestDay } = saved;
   let backfillDays = state.backfillDays ?? LEGACY_BACKFILL_DAYS;
   let blocksCounted = 0;
   let daysWritten = 0;
@@ -452,13 +453,21 @@ async function updateChain(chainId, rpcUrl, {
       // Days the metrics API already has stay as they are: RPC counts are
       // defined a little differently (activeAddresses runs lower), so they
       // only fill days the API never covered. The API's newest day may be an
-      // unfinished bucket, so RPC counts that one too.
-      const firstDay = Math.min(...pending.keys());
-      const apiDays = new Map(await Promise.all(METRIC_MODELS.map(async model => {
-        const stored = await model.distinct('timestamp', { chainId, timestamp: { $gte: firstDay }, source: { $ne: 'rpc' } });
-        const newest = Math.max(...stored);
-        return [model, new Set(stored.filter(ts => ts !== newest))];
-      })));
+      // unfinished bucket, so RPC counts that one too. Which day that is gets
+      // saved before any write: recounting it labels it 'rpc', so looking it
+      // up again would pick the day before.
+      if (apiNewestDay === undefined) {
+        const stored = await Promise.all(METRIC_MODELS.map(model =>
+          model.distinct('timestamp', { chainId, source: { $ne: 'rpc' } })
+        ));
+        apiNewestDay = stored.flat().reduce((max, ts) => (max === null || ts > max ? ts : max), null);
+        await RpcTxCountState.updateOne({ chainId }, { $set: { apiNewestDay } }, { upsert: true });
+      }
+      const days = [...pending.keys()].filter(ts => ts !== apiNewestDay);
+      const apiDays = new Map(await Promise.all(METRIC_MODELS.map(async model => [
+        model,
+        new Set(await model.distinct('timestamp', { chainId, timestamp: { $in: days }, source: { $ne: 'rpc' } }))
+      ])));
       const opsByModel = new Map();
       for (const [timestamp, totals] of pending) {
         const activeAddresses = addressSets.has(timestamp) ? addressSets.get(timestamp).size : 0;
