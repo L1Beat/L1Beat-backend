@@ -9,9 +9,12 @@ const STALE_AFTER_SECONDS = 3 * 24 * 60 * 60;
 
 const DUPLICATE_KEY = 11000;
 
-// Run upserts that only match rows not counted from RPC. If RPC counting
-// stores a day first, its upsert fails on the unique (chainId, timestamp)
-// index and the RPC row stays; any other error is thrown.
+// Labels of rows from other sources: rpcMetricsService and indexerMetricsService.
+const OTHER_SOURCES = ['rpc', 'indexer'];
+
+// Run upserts that only match rows without another source's label. If that
+// source stores a day first, the upsert fails on the unique (chainId,
+// timestamp) index and its row stays; any other error is thrown.
 async function upsertApiDays(model, ops) {
   try {
     return await model.bulkWrite(ops, { ordered: false });
@@ -160,15 +163,15 @@ function createMetricService({ model, metricPath, label, aggregation = 'sum' }) 
           });
 
           if (validData.length > 0) {
-            // Days counted from the chain's RPC stay as they are. If the API
-            // covers the chain again, syncDerivedTps drops their 'rpc' label
+            // Days from another source stay as they are. If the API covers
+            // the chain again, syncDerivedTps drops their 'rpc' label
             // and the next update overwrites them.
-            const rpcDays = new Set(await model.distinct('timestamp', {
+            const otherDays = new Set(await model.distinct('timestamp', {
               chainId,
               timestamp: { $gte: thirtyDaysAgo },
-              source: 'rpc'
+              source: { $in: OTHER_SOURCES }
             }));
-            const writable = validData.filter(item => !rpcDays.has(Number(item.timestamp)));
+            const writable = validData.filter(item => !otherDays.has(Number(item.timestamp)));
             const result = writable.length === 0 ? { upsertedCount: 0, modifiedCount: 0 } : await upsertApiDays(
               model,
               writable.map(item => ({
@@ -176,7 +179,7 @@ function createMetricService({ model, metricPath, label, aggregation = 'sum' }) 
                   filter: {
                     chainId: chainId,
                     timestamp: Number(item.timestamp),
-                    source: { $ne: 'rpc' }
+                    source: { $nin: OTHER_SOURCES }
                   },
                   update: {
                     $set: {

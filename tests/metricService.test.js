@@ -151,7 +151,7 @@ describe('createMetricService updateData failure handling', () => {
 
     model.bulkWrite.mockRejectedValueOnce(failWith(11000));
     expect(await svc.updateData('1510', 1)).toMatchObject({ success: true });
-    expect(model.bulkWrite.mock.calls[0][0][0].updateOne.filter).toEqual({ chainId: '1510', timestamp, source: { $ne: 'rpc' } });
+    expect(model.bulkWrite.mock.calls[0][0][0].updateOne.filter).toEqual({ chainId: '1510', timestamp, source: { $nin: ['rpc', 'indexer'] } });
 
     model.bulkWrite.mockRejectedValueOnce(failWith(121));
     expect(await svc.updateData('1510', 1)).toMatchObject({ success: false });

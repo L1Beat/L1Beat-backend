@@ -63,6 +63,11 @@ const config = {
         maxRetries: parseInt(process.env.METRICS_MAX_RETRIES || "3"),
       },
     },
+    // L1Beat's own indexer, the source of C-Chain metrics.
+    indexer: {
+      baseUrl: process.env.INDEXER_API_BASE || "https://api.l1beat.io",
+      timeout: parseInt(process.env.INDEXER_API_TIMEOUT || "30000"),
+    },
     // Alternative validator endpoints for chains that don't use Glacier or need custom endpoints
     alternativeValidators: {
       // Define endpoints for specific chains that need alternative validator sources

@@ -15,6 +15,7 @@ const chainService = require('./services/chainService');
 const tpsRoutes = require('./routes/tpsRoutes');
 const tpsService = require('./services/tpsService');
 const rpcMetricsService = require('./services/rpcMetricsService');
+const indexerMetricsService = require('./services/indexerMetricsService');
 const treasuryService = require('./services/treasuryService');
 const TPS = require('./models/tps');
 const activeAddressesRoutes = require('./routes/activeAddressesRoutes');
@@ -475,6 +476,15 @@ const initializeDataUpdates = async () => {
       logger.info('[CRON BLOG] Blog sync completed:', result);
     } catch (error) {
       logger.error('[CRON BLOG] Blog sync failed:', error);
+    }
+  });
+
+  // C-Chain metrics from the indexer.
+  cron.schedule('10 * * * *', async () => {
+    try {
+      await indexerMetricsService.updateCChain();
+    } catch (error) {
+      logger.error('[CRON Indexer Metrics] Run failed:', error);
     }
   });
 
