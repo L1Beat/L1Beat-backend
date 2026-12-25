@@ -204,10 +204,11 @@ describe('rpcMetricsService.updateChain', () => {
     for (let n = 10; n < 15; n++) times.push(TODAY + n);
     fakeChain(times);
     stubState(null);
-    // The metrics API stored txCount and activeAddresses for two days ago.
+    // The metrics API stored txCount and activeAddresses for two days ago
+    // and yesterday; yesterday is its newest, possibly unfinished, bucket.
     for (const model of [TxCount, ActiveAddresses]) {
       model.distinct.mockImplementation(async (field, filter) =>
-        filter.timestamp.$in.filter(ts => ts === TODAY - 2 * DAY));
+        [TODAY - 2 * DAY, TODAY - DAY].filter(ts => ts >= filter.timestamp.$gte));
     }
 
     await updateChain('1', URL, { now: NOW });
@@ -215,6 +216,8 @@ describe('rpcMetricsService.updateChain', () => {
     expect(TxCount.distinct).toHaveBeenCalledWith('timestamp', expect.objectContaining({ chainId: '1', source: { $ne: 'rpc' } }));
     expect(written(TxCount)[TODAY - 2 * DAY]).toBeUndefined();
     expect(written(ActiveAddresses)[TODAY - 2 * DAY]).toBeUndefined();
+    // The API's newest day is recounted from RPC.
+    expect(written(TxCount)[TODAY - DAY]).toEqual(expect.objectContaining({ value: 0, source: 'rpc' }));
     // Its other metrics and the other days are still filled.
     expect(written(GasUsed)[TODAY - 2 * DAY]).toBeDefined();
     // Blocks 0-9 two days ago, 10-14 today.

@@ -133,8 +133,8 @@ class TpsService {
    * Derive TPS after a txCount refresh. A 404 from the metrics API means it
    * has no series for this chain: hand the chain to rpcMetricsService, which
    * counts it from the chain's own RPC. The metrics API's earlier rows are
-   * history and stay; only its zero rows go (a stale 0.00 left after the API
-   * dropped the chain). TPS is kept while any txCount rows remain.
+   * history and stay, quiet (zero) days included. TPS is kept while any
+   * txCount rows remain.
    * @param {string} chainId
    * @param {{ success?: boolean, notFound?: boolean, recordsProcessed?: number }} txCountResult -
    *   Result from txCountService.updateTxCountData
@@ -143,10 +143,7 @@ class TpsService {
     const id = String(chainId);
 
     if (txCountResult && txCountResult.notFound) {
-      const [txResult] = await Promise.all([
-        TxCount.deleteMany({ chainId: id, source: { $ne: 'rpc' }, value: 0 }),
-        RpcTxCountState.updateOne({ chainId: id }, { $setOnInsert: { chainId: id } }, { upsert: true })
-      ]);
+      await RpcTxCountState.updateOne({ chainId: id }, { $setOnInsert: { chainId: id } }, { upsert: true });
 
       if (await TxCount.countDocuments({ chainId: id }) > 0) {
         const result = await this.updateTpsData(id);
@@ -155,8 +152,7 @@ class TpsService {
 
       const tpsResult = await TPS.deleteMany({ chainId: id });
       logger.info(`[TPS Update] Metrics API returned 404 for chain ${id} and it has no txCount rows; removed stale TPS rows`, {
-        tpsDeleted: tpsResult.deletedCount || 0,
-        txCountDeleted: txResult.deletedCount || 0
+        tpsDeleted: tpsResult.deletedCount || 0
       });
       return {
         success: true,
