@@ -246,6 +246,47 @@ describe('rpcMetricsService.updateChain', () => {
       expect(stored.get(TxCount).get(TODAY)).toBe('rpc');
     });
 
+    it('recounts none for a chain counted before the newest day was recorded', async () => {
+      fakeChain(times);
+      const state = keepState();
+      stubApiDays(() => []);
+      await updateChain('1', URL, { now: NOW, liveOnly: true });
+      delete state().apiNewestDay;
+      const stored = stubApiDays(() => [TODAY - 3 * DAY, TODAY - 2 * DAY]);
+
+      await updateChain('1', URL, { now: NOW });
+
+      expect(state().backfill).toBeNull();
+      expect(stored.get(TxCount).get(TODAY - 2 * DAY)).toBe('api');
+      expect(stored.get(TxCount).get(TODAY - 3 * DAY)).toBe('api');
+    });
+
+    it('writes no day until the newest one is saved', async () => {
+      fakeChain(times);
+      const state = keepState();
+      const stored = stubApiDays(() => [TODAY - 3 * DAY, TODAY - 2 * DAY, TODAY - DAY]);
+      RpcTxCountState.updateOne.mockRejectedValueOnce(new Error('db down'));
+
+      await updateChain('1', URL, { now: NOW, liveOnly: true });
+      await updateChain('1', URL, { now: NOW });
+
+      expect(state().apiNewestDay).toBe(TODAY - DAY);
+      expect(stored.get(TxCount).get(TODAY - DAY)).toBe('rpc');
+      expect(stored.get(TxCount).get(TODAY - 2 * DAY)).toBe('api');
+    });
+
+    it('records the newest day even when a run stops before finishing a day', async () => {
+      fakeChain(times);
+      const state = keepState();
+      const stored = stubApiDays(() => [TODAY - 2 * DAY, TODAY - DAY]);
+
+      await updateChain('1', URL, { now: NOW, maxBlocks: 1 });
+      expect(state().apiNewestDay).toBe(TODAY - DAY);
+
+      await updateChain('1', URL, { now: NOW });
+      expect(stored.get(TxCount).get(TODAY - DAY)).toBe('rpc');
+    });
+
     it('keeps a metric\'s last day when other metrics have newer ones', async () => {
       fakeChain(times);
       keepState();

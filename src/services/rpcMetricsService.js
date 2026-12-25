@@ -385,7 +385,10 @@ async function updateChain(chainId, rpcUrl, {
   // feeSource: 'block' or 'tx' (how receipts are fetched), 'none' if neither
   // works; unset until the first block with transactions.
   let { lastBlock, lastTimestamp, dayTimestamp, day, feeSource, backfill = null } = state;
-  let { apiNewestDay } = saved;
+  // Undefined for a new chain until flush looks it up. A chain counted before
+  // this was recorded may have had its newest API days relabeled 'rpc', so
+  // what looks newest now can be a finished day: recount none.
+  let apiNewestDay = saved.apiNewestDay === undefined && saved.lastBlock != null ? null : saved.apiNewestDay;
   let backfillDays = state.backfillDays ?? LEGACY_BACKFILL_DAYS;
   let blocksCounted = 0;
   let daysWritten = 0;
@@ -433,6 +436,17 @@ async function updateChain(chainId, rpcUrl, {
   };
 
   const flush = async (lastError = null) => {
+    // Saved before any progress or day is: recounting the API's newest day
+    // labels it 'rpc', so looking it up again would pick the day before.
+    if (apiNewestDay === undefined) {
+      const stored = await Promise.all(METRIC_MODELS.map(model =>
+        model.distinct('timestamp', { chainId, source: { $ne: 'rpc' } })
+      ));
+      const newest = stored.flat().reduce((max, ts) => (max === null || ts > max ? ts : max), null);
+      await RpcTxCountState.updateOne({ chainId }, { $set: { apiNewestDay: newest } }, { upsert: true });
+      apiNewestDay = newest; // only once saved, so a retry looks it up again
+    }
+
     // Addresses of days still open go first: the state saved below counts
     // their blocks as done. Days written now don't need theirs kept.
     const open = openDays();
@@ -453,16 +467,7 @@ async function updateChain(chainId, rpcUrl, {
       // Days the metrics API already has stay as they are: RPC counts are
       // defined a little differently (activeAddresses runs lower), so they
       // only fill days the API never covered. The API's newest day may be an
-      // unfinished bucket, so RPC counts that one too. Which day that is gets
-      // saved before any write: recounting it labels it 'rpc', so looking it
-      // up again would pick the day before.
-      if (apiNewestDay === undefined) {
-        const stored = await Promise.all(METRIC_MODELS.map(model =>
-          model.distinct('timestamp', { chainId, source: { $ne: 'rpc' } })
-        ));
-        apiNewestDay = stored.flat().reduce((max, ts) => (max === null || ts > max ? ts : max), null);
-        await RpcTxCountState.updateOne({ chainId }, { $set: { apiNewestDay } }, { upsert: true });
-      }
+      // unfinished bucket, so RPC counts that one too.
       const days = [...pending.keys()].filter(ts => ts !== apiNewestDay);
       const apiDays = new Map(await Promise.all(METRIC_MODELS.map(async model => [
         model,
