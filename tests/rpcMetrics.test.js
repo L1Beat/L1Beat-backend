@@ -233,7 +233,7 @@ describe('rpcMetricsService.updateChain', () => {
 
       await updateChain('1', URL, { now: NOW, liveOnly: true });
       expect(written(TxCount)[TODAY - DAY].value).toBe(txOf(15, 19));
-      expect(state().apiNewestDay).toBe(TODAY - DAY);
+      expect(state().apiNewestTxDay).toBe(TODAY - DAY);
 
       await updateChain('1', URL, { now: NOW });
       await updateChain('1', URL, { now: NOW });
@@ -276,6 +276,19 @@ describe('rpcMetricsService.updateChain', () => {
       expect(stored.get(GasUsed).get(TODAY - 3 * DAY)).toBe('api');
     });
 
+    it('ignores the boundary saved under the old field, which was the newest day of any metric', async () => {
+      fakeChain(times);
+      const state = keepState();
+      // Saved by a run whose RPC failed before anything was counted.
+      await RpcTxCountState.updateOne({ chainId: '1' }, { $set: { version: STATE_VERSION, apiNewestDay: TODAY - DAY } });
+      const stored = stubApiDays(() => [TODAY - 3 * DAY]);
+
+      await updateChain('1', URL, { now: NOW });
+
+      expect(state().apiNewestTxDay).toBe(TODAY - 3 * DAY);
+      expect(stored.get(TxCount).get(TODAY - 2 * DAY)).toBe('rpc');
+    });
+
     it('derives TPS back to the oldest day written', async () => {
       const old = Array.from({ length: 5 }, (_, n) => TODAY - 40 * DAY + n);
       fakeChain([0, 1].map(n => TODAY - 50 * DAY + n).concat(old, times));
@@ -291,7 +304,7 @@ describe('rpcMetricsService.updateChain', () => {
 
     it('saves every state field through the schema', () => {
       const { schema } = jest.requireActual('../src/models/rpcTxCountState');
-      for (const field of ['backfillDays', 'apiNewestDay', 'backfill', 'feeSource', 'version']) {
+      for (const field of ['backfillDays', 'apiNewestTxDay', 'backfill', 'feeSource', 'version']) {
         expect(schema.path(field)).toBeDefined();
       }
     });
@@ -301,7 +314,7 @@ describe('rpcMetricsService.updateChain', () => {
       const state = keepState();
       stubApiDays(() => []);
       await updateChain('1', URL, { now: NOW, liveOnly: true });
-      delete state().apiNewestDay;
+      delete state().apiNewestTxDay;
       const stored = stubApiDays(() => [TODAY - 3 * DAY, TODAY - 2 * DAY]);
 
       await updateChain('1', URL, { now: NOW });
@@ -320,7 +333,7 @@ describe('rpcMetricsService.updateChain', () => {
       await updateChain('1', URL, { now: NOW, liveOnly: true });
       await updateChain('1', URL, { now: NOW });
 
-      expect(state().apiNewestDay).toBe(TODAY - DAY);
+      expect(state().apiNewestTxDay).toBe(TODAY - DAY);
       expect(stored.get(TxCount).get(TODAY - DAY)).toBe('rpc');
       expect(stored.get(TxCount).get(TODAY - 2 * DAY)).toBe('api');
     });
@@ -331,7 +344,7 @@ describe('rpcMetricsService.updateChain', () => {
       const stored = stubApiDays(() => [TODAY - 2 * DAY, TODAY - DAY]);
 
       await updateChain('1', URL, { now: NOW, maxBlocks: 1 });
-      expect(state().apiNewestDay).toBe(TODAY - DAY);
+      expect(state().apiNewestTxDay).toBe(TODAY - DAY);
 
       await updateChain('1', URL, { now: NOW });
       expect(stored.get(TxCount).get(TODAY - DAY)).toBe('rpc');

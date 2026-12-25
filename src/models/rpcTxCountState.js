@@ -30,7 +30,7 @@ const rpcTxCountStateSchema = new mongoose.Schema({
   // and is recounted, the API's earlier days are left alone. Unset
   // on chains counted before this was recorded: none of their API days are
   // recounted.
-  apiNewestDay: Number,
+  apiNewestTxDay: Number,
   // How receipts are fetched for fees: 'block', 'tx', or 'none' if the RPC
   // returns neither.
   feeSource: String,

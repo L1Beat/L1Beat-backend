@@ -171,14 +171,14 @@ class TpsService {
     // rows now overwrite the RPC-counted days, so drop their 'rpc' label.
     if (txCountResult && txCountResult.success && txCountResult.recordsProcessed > 0) {
       if (await RpcTxCountState.exists({ chainId: id })) {
-        await Promise.all([
-          ...[TxCount, GasUsed, MaxTps, FeesPaid, AvgGasPrice, ActiveAddresses].map(model =>
-            model.updateMany({ chainId: id, source: 'rpc' }, { $unset: { source: 1 } })
-          ),
-          RpcDayAddresses.deleteMany({ chainId: id })
-        ]);
-        // Last, so a failure above is retried on the next update.
+        // In this order: a failed step is retried on the next update while the
+        // state exists, and a state never outlives the addresses it needs.
+        // (Addresses left behind are dropped if RPC counting starts again.)
+        await Promise.all([TxCount, GasUsed, MaxTps, FeesPaid, AvgGasPrice, ActiveAddresses].map(model =>
+          model.updateMany({ chainId: id, source: 'rpc' }, { $unset: { source: 1 } })
+        ));
         await RpcTxCountState.deleteOne({ chainId: id });
+        await RpcDayAddresses.deleteMany({ chainId: id });
       }
     }
 
