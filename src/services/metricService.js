@@ -124,22 +124,13 @@ function createMetricService({ model, metricPath, label, aggregation = 'sum' }) 
           const currentTime = Math.floor(Date.now() / 1000);
           const thirtyDaysAgo = currentTime - (30 * 24 * 60 * 60);
 
-          // Write nothing from a stale series: its days are stored already, and
-          // the last ones may since have been counted from the chain's RPC.
           const newest = response.data.results
             .map(item => Number(item.timestamp))
             .filter(timestamp => timestamp <= currentTime)
             .reduce((max, timestamp) => Math.max(max, timestamp), 0);
-          if (newest > 0 && currentTime - newest > STALE_AFTER_SECONDS) {
-            const newestDay = new Date(newest * 1000).toISOString().slice(0, 10);
-            logger.info(`[${label} Update] The metrics API's newest day for chain ${chainId} is ${newestDay}. Not updating from it.`);
-            return {
-              success: true,
-              stale: true,
-              chainId,
-              recordsProcessed: 0,
-              message: `Metrics API data ends ${newestDay}`
-            };
+          const stale = newest > 0 && currentTime - newest > STALE_AFTER_SECONDS;
+          if (stale) {
+            logger.info(`[${label} Update] The metrics API's newest day for chain ${chainId} is ${new Date(newest * 1000).toISOString().slice(0, 10)}`);
           }
 
           const validData = response.data.results.filter(item => {
@@ -154,8 +145,17 @@ function createMetricService({ model, metricPath, label, aggregation = 'sum' }) 
           });
 
           if (validData.length > 0) {
-            const result = await model.bulkWrite(
-              validData.map(item => ({
+            // Days counted from the chain's RPC stay as they are. If the API
+            // covers the chain again, syncDerivedTps drops their 'rpc' label
+            // and the next update overwrites them.
+            const rpcDays = new Set(await model.distinct('timestamp', {
+              chainId,
+              timestamp: { $gte: thirtyDaysAgo },
+              source: 'rpc'
+            }));
+            const writable = validData.filter(item => !rpcDays.has(Number(item.timestamp)));
+            const result = writable.length === 0 ? { upsertedCount: 0, modifiedCount: 0 } : await model.bulkWrite(
+              writable.map(item => ({
                 updateOne: {
                   filter: {
                     chainId: chainId,
@@ -176,11 +176,12 @@ function createMetricService({ model, metricPath, label, aggregation = 'sum' }) 
             logger.info(`[${label} Update] Updated chain ${chainId}:`, {
               upserted: result.upsertedCount,
               modified: result.modifiedCount,
-              total: validData.length
+              total: writable.length
             });
 
             return {
               success: true,
+              ...(stale && { stale }),
               chainId,
               recordsProcessed: validData.length,
               upserted: result.upsertedCount,
@@ -191,6 +192,7 @@ function createMetricService({ model, metricPath, label, aggregation = 'sum' }) 
           logger.info(`[${label} Update] No valid data for chain ${chainId}`);
           return {
             success: true,
+            ...(stale && { stale }),
             chainId,
             recordsProcessed: 0,
             message: 'No valid data points'

@@ -10,6 +10,7 @@ const RpcDayAddresses = require('../models/rpcDayAddresses');
 const RpcTxCountState = require('../models/rpcTxCountState');
 const Chain = require('../models/chain');
 const config = require('../config/config');
+const { RPC_EXCLUDED_CHAINS } = require('../config/rpcCounting');
 const logger = require('../utils/logger');
 const createMetricService = require('./metricService');
 
@@ -32,9 +33,6 @@ const cumulativeTxCountService = createMetricService({
 // affects them — it only damps the in-progress day's first hour.
 const MIN_ELAPSED_SECONDS = 60 * 60; // 1 hour
 const FULL_DAY_SECONDS = 24 * 60 * 60;
-
-// Never counted from RPC: the C-Chain has too many transactions for that.
-const RPC_EXCLUDED_CHAINS = new Set(['43114']);
 
 class TpsService {
   /**
@@ -146,7 +144,7 @@ class TpsService {
     const id = String(chainId);
 
     if (txCountResult && (txCountResult.notFound || txCountResult.stale)) {
-      if (!RPC_EXCLUDED_CHAINS.has(id)) {
+      if (!RPC_EXCLUDED_CHAINS.includes(id)) {
         await RpcTxCountState.updateOne({ chainId: id }, { $setOnInsert: { chainId: id } }, { upsert: true });
       }
 

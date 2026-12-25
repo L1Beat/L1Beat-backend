@@ -9,6 +9,7 @@ const ActiveAddresses = require('../models/activeAddresses');
 const RpcDayAddresses = require('../models/rpcDayAddresses');
 const RpcTxCountState = require('../models/rpcTxCountState');
 const Chain = require('../models/chain');
+const { RPC_EXCLUDED_CHAINS } = require('../config/rpcCounting');
 const logger = require('../utils/logger');
 const tpsService = require('./tpsService');
 
@@ -568,10 +569,13 @@ async function updateChain(chainId, rpcUrl, {
 
     // A new chain, or a state from an older version: start live counting at
     // yesterday, and backfill from the day before, down to the metrics API's
-    // newest day if it has one: the days before that are already stored.
+    // newest txCount day if it has one: the days before that are already
+    // stored. (Another metric may be newer: only txCount decides that a chain
+    // is counted from RPC.)
     if (state.version !== STATE_VERSION) {
       await findApiNewestDay();
-      const floor = Math.max(today - BACKFILL_DAYS * DAY_SECONDS, apiNewestDay ?? 0);
+      const apiTxDays = await TxCount.distinct('timestamp', { chainId, source: { $ne: 'rpc' } });
+      const floor = apiTxDays.reduce((max, ts) => Math.max(max, ts), today - BACKFILL_DAYS * DAY_SECONDS);
       await RpcDayAddresses.deleteMany({ chainId });
       const start = await findFirstBlockAtOrAfter(rpcUrl, yesterday, head);
       lastBlock = start - 1;
@@ -702,7 +706,7 @@ async function updateAllChains(options = {}) {
   running = true;
   try {
     const { deadline = Date.now() + RUN_BUDGET_MS, ...chainOptions } = options;
-    const states = await RpcTxCountState.find().select('chainId lastRunAt').sort({ lastRunAt: 1 }).lean();
+    const states = await RpcTxCountState.find({ chainId: { $nin: RPC_EXCLUDED_CHAINS } }).select('chainId lastRunAt').sort({ lastRunAt: 1 }).lean();
     const chainsById = new Map(
       (await Chain.find({ evmChainId: { $in: states.map(s => Number(s.chainId)) } })
         .select('evmChainId chainName rpcUrl rpcUrls')

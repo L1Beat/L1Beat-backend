@@ -142,24 +142,49 @@ describe('createMetricService updateData failure handling', () => {
     expect(result.error).toMatch(/no valid response/i);
   });
 
-  it('writes nothing from a series the metrics API stopped updating', async () => {
+  describe('updateData and days counted from RPC', () => {
     const DAY = 24 * 60 * 60;
     const today = Math.floor(Date.now() / 1000 / DAY) * DAY;
-    const bulkWrite = jest.fn().mockResolvedValue({});
-    const svc = createMetricService({ model: { bulkWrite }, metricPath: 'txCount', label: 'TxCount' });
-    const endingDaysAgo = days => axios.get.mockResolvedValueOnce({
-      data: { results: [days, days + 1].map(ago => ({ timestamp: today - ago * DAY, value: 5 })) }
+    const daysAgo = (...days) => days.map(ago => today - ago * DAY);
+
+    async function update(apiDays, rpcDays = []) {
+      axios.get.mockResolvedValueOnce({ data: { results: apiDays.map(timestamp => ({ timestamp, value: 5 })) } });
+      const model = {
+        bulkWrite: jest.fn().mockResolvedValue({}),
+        distinct: jest.fn().mockResolvedValue(rpcDays)
+      };
+      const svc = createMetricService({ model, metricPath: 'txCount', label: 'TxCount' });
+      const result = await svc.updateData('1510', 1);
+      expect(model.distinct).toHaveBeenCalledTimes(result.recordsProcessed > 0 ? 1 : 0);
+      const written = model.bulkWrite.mock.calls.flatMap(([ops]) => ops.map(op => op.updateOne.filter.timestamp));
+      return { result, written };
+    }
+
+    it('marks a series ending over three days ago as stale, still storing its days', async () => {
+      const { result, written } = await update(daysAgo(4, 5));
+      expect(result).toMatchObject({ success: true, stale: true });
+      expect(written).toEqual(daysAgo(4, 5));
     });
 
-    endingDaysAgo(4);
-    expect(await svc.updateData('1510', 1)).toMatchObject({ success: true, stale: true, recordsProcessed: 0 });
-    expect(bulkWrite).not.toHaveBeenCalled();
+    it('marks a series that ended before the update window as stale', async () => {
+      const { result, written } = await update(daysAgo(40, 41));
+      expect(result).toMatchObject({ success: true, stale: true, recordsProcessed: 0 });
+      expect(written).toEqual([]);
+    });
 
-    // A day or two behind is normal.
-    endingDaysAgo(2);
-    const live = await svc.updateData('1510', 1);
-    expect(live).toMatchObject({ success: true, recordsProcessed: 2 });
-    expect(live.stale).toBeUndefined();
+    it('does not mark a series a day or two behind', async () => {
+      const { result } = await update(daysAgo(2, 3));
+      expect(result.stale).toBeUndefined();
+    });
+
+    it('never overwrites a day counted from RPC', async () => {
+      const { result, written } = await update(daysAgo(0, 1, 2), daysAgo(1, 2));
+      expect(written).toEqual(daysAgo(0));
+      // All of them count as covered, so a recovered API takes the chain back.
+      expect(result.recordsProcessed).toBe(3);
+
+      expect((await update(daysAgo(1), daysAgo(1))).written).toEqual([]);
+    });
   });
 
   it('does not write a zero series when the metrics API returns 404', async () => {

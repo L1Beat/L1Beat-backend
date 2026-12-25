@@ -260,6 +260,19 @@ describe('rpcMetricsService.updateChain', () => {
       expect(stored.get(TxCount).get(TODAY - 3 * DAY)).toBe('api');
     });
 
+    it('backfills to the newest txCount day even when another metric is newer', async () => {
+      fakeChain(times);
+      keepState();
+      const stored = stubApiDays(model => (model === GasUsed
+        ? [TODAY - 3 * DAY, TODAY - 2 * DAY, TODAY - DAY, TODAY]
+        : [TODAY - 3 * DAY]));
+
+      await updateChain('1', URL, { now: NOW });
+
+      expect(stored.get(TxCount).get(TODAY - 2 * DAY)).toBe('rpc');
+      expect(stored.get(GasUsed).get(TODAY - 2 * DAY)).toBe('api');
+    });
+
     it('derives TPS back to the oldest day written', async () => {
       const old = Array.from({ length: 5 }, (_, n) => TODAY - 40 * DAY + n);
       fakeChain([0, 1].map(n => TODAY - 50 * DAY + n).concat(old, times));
@@ -736,6 +749,15 @@ describe('rpcMetricsService.updateAllChains', () => {
 
     expect(result).toMatchObject({ success: true, chains: 2, succeeded: 0 });
     expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it('skips the C-Chain even if it has a saved state', async () => {
+    RpcTxCountState.find.mockReturnValue(query([]));
+    Chain.find.mockReturnValue(query([]));
+
+    await updateAllChains();
+
+    expect(RpcTxCountState.find).toHaveBeenCalledWith({ chainId: { $nin: ['43114'] } });
   });
 
   it('catches every chain up to its head before any chain backfills', async () => {
