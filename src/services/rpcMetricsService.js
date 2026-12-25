@@ -316,6 +316,9 @@ async function findFirstBlockAtOrAfter(url, ts, head) {
 
 // The metric rows for one counted day; `activeAddresses` is how many distinct
 // addresses its blocks had.
+// Every model dayRows writes to.
+const METRIC_MODELS = [TxCount, GasUsed, MaxTps, FeesPaid, AvgGasPrice, ActiveAddresses];
+
 function dayRows(day, activeAddresses) {
   const rows = [
     [TxCount, day.tx],
@@ -446,10 +449,19 @@ async function updateChain(chainId, rpcUrl, {
     unsavedAddresses.clear();
 
     if (pending.size > 0) {
+      // Days the metrics API already has stay as they are: RPC counts are
+      // defined a little differently (activeAddresses runs lower), so they
+      // only fill days the API never covered.
+      const days = [...pending.keys()];
+      const apiDays = new Map(await Promise.all(METRIC_MODELS.map(async model => [
+        model,
+        new Set(await model.distinct('timestamp', { chainId, timestamp: { $in: days }, source: { $ne: 'rpc' } }))
+      ])));
       const opsByModel = new Map();
       for (const [timestamp, totals] of pending) {
         const activeAddresses = addressSets.has(timestamp) ? addressSets.get(timestamp).size : 0;
         for (const [model, value] of dayRows(totals, activeAddresses)) {
+          if (apiDays.get(model).has(timestamp)) continue;
           if (!opsByModel.has(model)) opsByModel.set(model, []);
           opsByModel.get(model).push({
             updateOne: {

@@ -6,12 +6,12 @@
  */
 
 jest.mock('axios', () => ({ post: jest.fn() }));
-jest.mock('../src/models/txCount', () => ({ bulkWrite: jest.fn(), findOne: jest.fn() }));
-jest.mock('../src/models/gasUsed', () => ({ bulkWrite: jest.fn() }));
-jest.mock('../src/models/maxTps', () => ({ bulkWrite: jest.fn() }));
-jest.mock('../src/models/feesPaid', () => ({ bulkWrite: jest.fn() }));
-jest.mock('../src/models/avgGasPrice', () => ({ bulkWrite: jest.fn() }));
-jest.mock('../src/models/activeAddresses', () => ({ bulkWrite: jest.fn() }));
+jest.mock('../src/models/txCount', () => ({ bulkWrite: jest.fn(), findOne: jest.fn(), distinct: jest.fn() }));
+jest.mock('../src/models/gasUsed', () => ({ bulkWrite: jest.fn(), distinct: jest.fn() }));
+jest.mock('../src/models/maxTps', () => ({ bulkWrite: jest.fn(), distinct: jest.fn() }));
+jest.mock('../src/models/feesPaid', () => ({ bulkWrite: jest.fn(), distinct: jest.fn() }));
+jest.mock('../src/models/avgGasPrice', () => ({ bulkWrite: jest.fn(), distinct: jest.fn() }));
+jest.mock('../src/models/activeAddresses', () => ({ bulkWrite: jest.fn(), distinct: jest.fn() }));
 jest.mock('../src/models/rpcDayAddresses', () => ({ find: jest.fn(), insertMany: jest.fn(), deleteMany: jest.fn() }));
 jest.mock('../src/models/rpcTxCountState', () => ({ find: jest.fn(), findOne: jest.fn(), updateOne: jest.fn() }));
 jest.mock('../src/models/chain', () => ({ find: jest.fn() }));
@@ -161,6 +161,13 @@ const txOf = (from, to) => {
   return sum;
 };
 
+// No metrics API rows for any day unless a test says so.
+beforeEach(() => {
+  for (const model of [TxCount, GasUsed, MaxTps, FeesPaid, AvgGasPrice, ActiveAddresses]) {
+    model.distinct.mockResolvedValue([]);
+  }
+});
+
 describe('rpcMetricsService.updateChain', () => {
   // No address rows saved by earlier runs unless a test says so.
   beforeEach(() => {
@@ -189,6 +196,29 @@ describe('rpcMetricsService.updateChain', () => {
     expect(days[TODAY - 30 * DAY].value).toBe(0);
     expect(days[TODAY - BACKFILL_DAYS * DAY].value).toBe(0);
     expect(days[TODAY - (BACKFILL_DAYS + 1) * DAY]).toBeUndefined();
+  });
+
+  it('leaves days the metrics API already has untouched, filling only the rest', async () => {
+    const times = [];
+    for (let n = 0; n < 10; n++) times.push(TODAY - 2 * DAY + n);
+    for (let n = 10; n < 15; n++) times.push(TODAY + n);
+    fakeChain(times);
+    stubState(null);
+    // The metrics API stored txCount and activeAddresses for two days ago.
+    for (const model of [TxCount, ActiveAddresses]) {
+      model.distinct.mockImplementation(async (field, filter) =>
+        filter.timestamp.$in.filter(ts => ts === TODAY - 2 * DAY));
+    }
+
+    await updateChain('1', URL, { now: NOW });
+
+    expect(TxCount.distinct).toHaveBeenCalledWith('timestamp', expect.objectContaining({ chainId: '1', source: { $ne: 'rpc' } }));
+    expect(written(TxCount)[TODAY - 2 * DAY]).toBeUndefined();
+    expect(written(ActiveAddresses)[TODAY - 2 * DAY]).toBeUndefined();
+    // Its other metrics and the other days are still filled.
+    expect(written(GasUsed)[TODAY - 2 * DAY]).toBeDefined();
+    // Blocks 0-9 two days ago, 10-14 today.
+    expect(written(TxCount)[TODAY].value).toBe(txOf(10, 14));
   });
 
   it('stops at the head when asked for live days only, leaving the backfill for later', async () => {

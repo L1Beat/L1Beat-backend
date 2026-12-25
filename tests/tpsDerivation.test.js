@@ -156,13 +156,28 @@ describe('tpsService.updateTpsData derivation', () => {
     });
 
     expect(result).toMatchObject({ success: true, notFound: true, recordsProcessed: 0 });
-    expect(TxCount.deleteMany).toHaveBeenCalledWith({ chainId: '7979', source: { $ne: 'rpc' } });
+    // Only the metrics API's zero rows go, never its real history.
+    expect(TxCount.deleteMany).toHaveBeenCalledWith({ chainId: '7979', source: { $ne: 'rpc' }, value: 0 });
     expect(TPS.deleteMany).toHaveBeenCalledWith({ chainId: '7979' });
     // Hands the chain to rpcTxCountService.
     expect(RpcTxCountState.updateOne).toHaveBeenCalledWith(
       { chainId: '7979' }, { $setOnInsert: { chainId: '7979' } }, { upsert: true }
     );
     expect(TPS.bulkWrite).not.toHaveBeenCalled();
+  });
+
+  it('keeps the metrics API\'s history on a 404 and still derives TPS from it', async () => {
+    TxCount.deleteMany.mockResolvedValue({ deletedCount: 0 });
+    TxCount.countDocuments.mockResolvedValue(400);
+    const getWritten = captureBulkWrite();
+    stubTxCountRows([{ timestamp: NOW_SECONDS - 2 * DAY, value: 172800 }]);
+
+    const result = await tpsService.syncDerivedTps('43114', { success: true, notFound: true });
+
+    expect(TxCount.deleteMany).toHaveBeenCalledWith({ chainId: '43114', source: { $ne: 'rpc' }, value: 0 });
+    expect(TPS.deleteMany).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ success: true, notFound: true });
+    expect(getWritten()).toEqual([{ timestamp: NOW_SECONDS - 2 * DAY, value: 2 }]);
   });
 
   it('keeps RPC-counted txCount on a 404 and derives TPS from it', async () => {
