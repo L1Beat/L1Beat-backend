@@ -6,12 +6,12 @@
  */
 
 jest.mock('axios', () => ({ post: jest.fn() }));
-jest.mock('../src/models/txCount', () => ({ bulkWrite: jest.fn(), findOne: jest.fn() }));
-jest.mock('../src/models/gasUsed', () => ({ bulkWrite: jest.fn() }));
-jest.mock('../src/models/maxTps', () => ({ bulkWrite: jest.fn() }));
-jest.mock('../src/models/feesPaid', () => ({ bulkWrite: jest.fn() }));
-jest.mock('../src/models/avgGasPrice', () => ({ bulkWrite: jest.fn() }));
-jest.mock('../src/models/activeAddresses', () => ({ bulkWrite: jest.fn() }));
+jest.mock('../src/models/txCount', () => ({ bulkWrite: jest.fn(), findOne: jest.fn(), distinct: jest.fn() }));
+jest.mock('../src/models/gasUsed', () => ({ bulkWrite: jest.fn(), distinct: jest.fn() }));
+jest.mock('../src/models/maxTps', () => ({ bulkWrite: jest.fn(), distinct: jest.fn() }));
+jest.mock('../src/models/feesPaid', () => ({ bulkWrite: jest.fn(), distinct: jest.fn() }));
+jest.mock('../src/models/avgGasPrice', () => ({ bulkWrite: jest.fn(), distinct: jest.fn() }));
+jest.mock('../src/models/activeAddresses', () => ({ bulkWrite: jest.fn(), distinct: jest.fn() }));
 jest.mock('../src/models/rpcDayAddresses', () => ({ find: jest.fn(), insertMany: jest.fn(), deleteMany: jest.fn() }));
 jest.mock('../src/models/rpcTxCountState', () => ({ find: jest.fn(), findOne: jest.fn(), updateOne: jest.fn() }));
 jest.mock('../src/models/chain', () => ({ find: jest.fn() }));
@@ -161,6 +161,13 @@ const txOf = (from, to) => {
   return sum;
 };
 
+// No metrics API rows for any day unless a test says so.
+beforeEach(() => {
+  for (const model of [TxCount, GasUsed, MaxTps, FeesPaid, AvgGasPrice, ActiveAddresses]) {
+    model.distinct.mockResolvedValue([]);
+  }
+});
+
 describe('rpcMetricsService.updateChain', () => {
   // No address rows saved by earlier runs unless a test says so.
   beforeEach(() => {
@@ -189,6 +196,110 @@ describe('rpcMetricsService.updateChain', () => {
     expect(days[TODAY - 30 * DAY].value).toBe(0);
     expect(days[TODAY - BACKFILL_DAYS * DAY].value).toBe(0);
     expect(days[TODAY - (BACKFILL_DAYS + 1) * DAY]).toBeUndefined();
+  });
+
+  describe('with days stored by the metrics API', () => {
+    const MODELS = [TxCount, GasUsed, MaxTps, FeesPaid, AvgGasPrice, ActiveAddresses];
+    // Blocks 0-9 three days ago, 10-14 two days ago, 15-19 yesterday, 20-24 today.
+    const times = [3, 2, 1, 0].flatMap((ago, i) =>
+      Array.from({ length: i === 0 ? 10 : 5 }, (_, n) => TODAY - ago * DAY + n));
+
+    // Rows by model, so an RPC write relabels a day like the database does.
+    function stubApiDays(daysFor) {
+      const stored = new Map(MODELS.map(model => [model, new Map(daysFor(model).map(ts => [ts, 'api']))]));
+      for (const model of MODELS) {
+        const rows = stored.get(model);
+        model.distinct.mockImplementation(async (field, { timestamp }) =>
+          [...rows].filter(([ts, source]) => source !== 'rpc' && (!timestamp || timestamp.$in.includes(ts))).map(([ts]) => ts));
+        model.bulkWrite.mockImplementation(async ops => {
+          for (const { updateOne } of ops) rows.set(updateOne.filter.timestamp, 'rpc');
+        });
+      }
+      return stored;
+    }
+
+    // Keeps the state between runs, merging like $set.
+    function keepState() {
+      let state = null;
+      RpcTxCountState.findOne.mockImplementation(() => ({ lean: async () => state && { ...state } }));
+      RpcTxCountState.updateOne.mockImplementation(async (filter, { $set }) => { state = { ...state, ...$set }; });
+      return () => state;
+    }
+
+    it('recounts only the newest one, across flushes and runs', async () => {
+      fakeChain(times);
+      const state = keepState();
+      const stored = stubApiDays(() => [TODAY - 3 * DAY, TODAY - 2 * DAY, TODAY - DAY]);
+
+      await updateChain('1', URL, { now: NOW, liveOnly: true });
+      expect(written(TxCount)[TODAY - DAY].value).toBe(txOf(15, 19));
+      expect(state().apiNewestDay).toBe(TODAY - DAY);
+
+      await updateChain('1', URL, { now: NOW });
+      await updateChain('1', URL, { now: NOW });
+
+      for (const model of MODELS) {
+        expect(stored.get(model).get(TODAY - 2 * DAY)).toBe('api');
+        expect(stored.get(model).get(TODAY - 3 * DAY)).toBe('api');
+      }
+      // Days the API never had are filled.
+      expect(stored.get(TxCount).get(TODAY)).toBe('rpc');
+    });
+
+    it('recounts none for a chain counted before the newest day was recorded', async () => {
+      fakeChain(times);
+      const state = keepState();
+      stubApiDays(() => []);
+      await updateChain('1', URL, { now: NOW, liveOnly: true });
+      delete state().apiNewestDay;
+      const stored = stubApiDays(() => [TODAY - 3 * DAY, TODAY - 2 * DAY]);
+
+      await updateChain('1', URL, { now: NOW });
+
+      expect(state().backfill).toBeNull();
+      expect(stored.get(TxCount).get(TODAY - 2 * DAY)).toBe('api');
+      expect(stored.get(TxCount).get(TODAY - 3 * DAY)).toBe('api');
+    });
+
+    it('writes no day until the newest one is saved', async () => {
+      fakeChain(times);
+      const state = keepState();
+      const stored = stubApiDays(() => [TODAY - 3 * DAY, TODAY - 2 * DAY, TODAY - DAY]);
+      RpcTxCountState.updateOne.mockRejectedValueOnce(new Error('db down'));
+
+      await updateChain('1', URL, { now: NOW, liveOnly: true });
+      await updateChain('1', URL, { now: NOW });
+
+      expect(state().apiNewestDay).toBe(TODAY - DAY);
+      expect(stored.get(TxCount).get(TODAY - DAY)).toBe('rpc');
+      expect(stored.get(TxCount).get(TODAY - 2 * DAY)).toBe('api');
+    });
+
+    it('records the newest day even when a run stops before finishing a day', async () => {
+      fakeChain(times);
+      const state = keepState();
+      const stored = stubApiDays(() => [TODAY - 2 * DAY, TODAY - DAY]);
+
+      await updateChain('1', URL, { now: NOW, maxBlocks: 1 });
+      expect(state().apiNewestDay).toBe(TODAY - DAY);
+
+      await updateChain('1', URL, { now: NOW });
+      expect(stored.get(TxCount).get(TODAY - DAY)).toBe('rpc');
+    });
+
+    it('keeps a metric\'s last day when other metrics have newer ones', async () => {
+      fakeChain(times);
+      keepState();
+      const stored = stubApiDays(model => (model === GasUsed
+        ? [TODAY - 3 * DAY]
+        : [TODAY - 3 * DAY, TODAY - 2 * DAY, TODAY - DAY]));
+
+      await updateChain('1', URL, { now: NOW });
+
+      expect(stored.get(GasUsed).get(TODAY - 3 * DAY)).toBe('api');
+      expect(stored.get(GasUsed).get(TODAY - 2 * DAY)).toBe('rpc');
+      expect(stored.get(TxCount).get(TODAY - 2 * DAY)).toBe('api');
+    });
   });
 
   it('stops at the head when asked for live days only, leaving the backfill for later', async () => {

@@ -23,6 +23,12 @@ const rpcTxCountStateSchema = new mongoose.Schema({
   // { day, floor, endBlock, startBlock?, nextBlock?, prevTimestamp?, totals? }.
   // Null once every day back to `floor` is written.
   backfill: mongoose.Schema.Types.Mixed,
+  // Newest day the metrics API had stored, for any metric, when RPC counting
+  // started on this chain (null if none). Fixed from then on: that day may be
+  // unfinished and is recounted, the API's earlier days are left alone. Unset
+  // on chains counted before this was recorded: none of their API days are
+  // recounted.
+  apiNewestDay: Number,
   // How receipts are fetched for fees: 'block', 'tx', or 'none' if the RPC
   // returns neither.
   feeSource: String,
