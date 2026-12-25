@@ -232,8 +232,8 @@ describe('tpsService.updateTpsData derivation', () => {
         { chainId: '2366', source: 'rpc' }, { $unset: { source: 1 } }
       );
     }
-    // Address sets for days it was still counting are dropped too.
-    expect(require('../src/models/rpcDayAddresses').deleteMany).toHaveBeenCalledWith({ chainId: '2366' });
+    // An RPC run still going may need its address sets.
+    expect(require('../src/models/rpcDayAddresses').deleteMany).not.toHaveBeenCalled();
   });
 
   it('keeps the RPC state when dropping the labels fails, so the next update retries', async () => {
@@ -243,13 +243,6 @@ describe('tpsService.updateTpsData derivation', () => {
     await expect(tpsService.syncDerivedTps('2366', { success: true, recordsProcessed: 30 })).rejects.toThrow('db down');
 
     expect(RpcTxCountState.deleteOne).not.toHaveBeenCalled();
-    // Still needed by the state that was kept.
-    expect(require('../src/models/rpcDayAddresses').deleteMany).not.toHaveBeenCalled();
-
-    TxCount.updateMany.mockResolvedValue({});
-    RpcTxCountState.deleteOne.mockRejectedValue(new Error('db down'));
-    await expect(tpsService.syncDerivedTps('2366', { success: true, recordsProcessed: 30 })).rejects.toThrow('db down');
-    expect(require('../src/models/rpcDayAddresses').deleteMany).not.toHaveBeenCalled();
   });
 
   it('returns a failure result (not a throw) when the write fails', async () => {

@@ -6,7 +6,6 @@ const MaxTps = require('../models/maxTps');
 const FeesPaid = require('../models/feesPaid');
 const AvgGasPrice = require('../models/avgGasPrice');
 const ActiveAddresses = require('../models/activeAddresses');
-const RpcDayAddresses = require('../models/rpcDayAddresses');
 const RpcTxCountState = require('../models/rpcTxCountState');
 const Chain = require('../models/chain');
 const config = require('../config/config');
@@ -171,14 +170,13 @@ class TpsService {
     // rows now overwrite the RPC-counted days, so drop their 'rpc' label.
     if (txCountResult && txCountResult.success && txCountResult.recordsProcessed > 0) {
       if (await RpcTxCountState.exists({ chainId: id })) {
-        // In this order: a failed step is retried on the next update while the
-        // state exists, and a state never outlives the addresses it needs.
-        // (Addresses left behind are dropped if RPC counting starts again.)
+        // The state goes last, so a failed step is retried on the next update.
+        // Its RpcDayAddresses stay: an RPC run still going can save the state
+        // again and needs them, and a new count starts by dropping them.
         await Promise.all([TxCount, GasUsed, MaxTps, FeesPaid, AvgGasPrice, ActiveAddresses].map(model =>
           model.updateMany({ chainId: id, source: 'rpc' }, { $unset: { source: 1 } })
         ));
         await RpcTxCountState.deleteOne({ chainId: id });
-        await RpcDayAddresses.deleteMany({ chainId: id });
       }
     }
 
