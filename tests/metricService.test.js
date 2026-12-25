@@ -142,6 +142,26 @@ describe('createMetricService updateData failure handling', () => {
     expect(result.error).toMatch(/no valid response/i);
   });
 
+  it('writes nothing from a series the metrics API stopped updating', async () => {
+    const DAY = 24 * 60 * 60;
+    const today = Math.floor(Date.now() / 1000 / DAY) * DAY;
+    const bulkWrite = jest.fn().mockResolvedValue({});
+    const svc = createMetricService({ model: { bulkWrite }, metricPath: 'txCount', label: 'TxCount' });
+    const endingDaysAgo = days => axios.get.mockResolvedValueOnce({
+      data: { results: [days, days + 1].map(ago => ({ timestamp: today - ago * DAY, value: 5 })) }
+    });
+
+    endingDaysAgo(4);
+    expect(await svc.updateData('1510', 1)).toMatchObject({ success: true, stale: true, recordsProcessed: 0 });
+    expect(bulkWrite).not.toHaveBeenCalled();
+
+    // A day or two behind is normal.
+    endingDaysAgo(2);
+    const live = await svc.updateData('1510', 1);
+    expect(live).toMatchObject({ success: true, recordsProcessed: 2 });
+    expect(live.stale).toBeUndefined();
+  });
+
   it('does not write a zero series when the metrics API returns 404', async () => {
     axios.get.mockRejectedValue({
       message: 'Request failed with status code 404',

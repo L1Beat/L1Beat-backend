@@ -3,6 +3,10 @@ const Chain = require('../models/chain');
 const config = require('../config/config');
 const logger = require('../utils/logger');
 
+// The metrics API still answers for chains it stopped updating. A series whose
+// newest day started longer ago than this is no longer live.
+const STALE_AFTER_SECONDS = 3 * 24 * 60 * 60;
+
 /**
  * Generic per-chain time-series metric service.
  *
@@ -119,6 +123,24 @@ function createMetricService({ model, metricPath, label, aggregation = 'sum' }) 
 
           const currentTime = Math.floor(Date.now() / 1000);
           const thirtyDaysAgo = currentTime - (30 * 24 * 60 * 60);
+
+          // Write nothing from a stale series: its days are stored already, and
+          // the last ones may since have been counted from the chain's RPC.
+          const newest = response.data.results
+            .map(item => Number(item.timestamp))
+            .filter(timestamp => timestamp <= currentTime)
+            .reduce((max, timestamp) => Math.max(max, timestamp), 0);
+          if (newest > 0 && currentTime - newest > STALE_AFTER_SECONDS) {
+            const newestDay = new Date(newest * 1000).toISOString().slice(0, 10);
+            logger.info(`[${label} Update] The metrics API's newest day for chain ${chainId} is ${newestDay}. Not updating from it.`);
+            return {
+              success: true,
+              stale: true,
+              chainId,
+              recordsProcessed: 0,
+              message: `Metrics API data ends ${newestDay}`
+            };
+          }
 
           const validData = response.data.results.filter(item => {
             const timestamp = Number(item.timestamp);

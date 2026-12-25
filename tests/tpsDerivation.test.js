@@ -190,6 +190,35 @@ describe('tpsService.updateTpsData derivation', () => {
     expect(getWritten()).toEqual([{ timestamp: NOW_SECONDS - 2 * DAY, value: 1 }]);
   });
 
+  it('hands a chain with stale metrics API data to RPC counting, keeping its history', async () => {
+    TxCount.countDocuments.mockResolvedValue(400);
+    captureBulkWrite();
+    stubTxCountRows([{ timestamp: NOW_SECONDS - 2 * DAY, value: 1 }]);
+
+    const result = await tpsService.syncDerivedTps('1510', { success: true, stale: true, recordsProcessed: 0 });
+
+    expect(result).toMatchObject({ success: true, stale: true, source: 'rpc' });
+    expect(RpcTxCountState.updateOne).toHaveBeenCalledWith(
+      { chainId: '1510' }, { $setOnInsert: { chainId: '1510' } }, { upsert: true }
+    );
+    expect(RpcTxCountState.deleteOne).not.toHaveBeenCalled();
+    expect(TxCount.deleteMany).not.toHaveBeenCalled();
+    expect(TPS.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it.each([['stale', { stale: true }], ['a 404', { notFound: true }]])(
+    'never counts the C-Chain from RPC (%s)', async (label, result) => {
+      TxCount.countDocuments.mockResolvedValue(400);
+      captureBulkWrite();
+      stubTxCountRows([{ timestamp: NOW_SECONDS - 2 * DAY, value: 1 }]);
+
+      await tpsService.syncDerivedTps('43114', { success: true, recordsProcessed: 0, ...result });
+
+      expect(RpcTxCountState.updateOne).not.toHaveBeenCalled();
+      expect(TPS.deleteMany).not.toHaveBeenCalled();
+    }
+  );
+
   it('stops RPC counting once the metrics API covers the chain again', async () => {
     RpcTxCountState.deleteOne.mockResolvedValue({ deletedCount: 1 });
     captureBulkWrite();

@@ -1,9 +1,9 @@
 const mongoose = require('mongoose');
 
 // Per-chain progress of rpcMetricsService (named for its first metric,
-// txCount). A row exists while the metrics API returns 404 for the chain; it
-// records how far the chain's blocks have been counted so each run only walks
-// new blocks.
+// txCount). A row exists while the metrics API returns 404 or stale data for
+// the chain; it records how far the chain's blocks have been counted so each
+// run only walks new blocks.
 const rpcTxCountStateSchema = new mongoose.Schema({
   chainId: {
     type: String,
@@ -23,6 +23,8 @@ const rpcTxCountStateSchema = new mongoose.Schema({
   // { day, floor, endBlock, startBlock?, nextBlock?, prevTimestamp?, totals? }.
   // Null once every day back to `floor` is written.
   backfill: mongoose.Schema.Types.Mixed,
+  // How many days back the backfill was set up to go.
+  backfillDays: Number,
   // Newest day the metrics API had stored, for any metric, when RPC counting
   // started on this chain (null if none). Fixed from then on: that day may be
   // unfinished and is recounted, the API's earlier days are left alone. Unset

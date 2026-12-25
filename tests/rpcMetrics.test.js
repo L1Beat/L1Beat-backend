@@ -246,6 +246,40 @@ describe('rpcMetricsService.updateChain', () => {
       expect(stored.get(TxCount).get(TODAY)).toBe('rpc');
     });
 
+    it('backfills only down to the newest one, without walking older blocks', async () => {
+      fakeChain(times);
+      const state = keepState();
+      const stored = stubApiDays(() => [TODAY - 3 * DAY, TODAY - 2 * DAY]);
+
+      const result = await updateChain('1', URL, { now: NOW });
+
+      // Two days ago, yesterday and today: 5 blocks each.
+      expect(result).toMatchObject({ success: true, blocksCounted: 15, backfilling: false });
+      expect(state()).toMatchObject({ backfill: null, backfillDays: BACKFILL_DAYS });
+      expect(stored.get(TxCount).get(TODAY - 2 * DAY)).toBe('rpc');
+      expect(stored.get(TxCount).get(TODAY - 3 * DAY)).toBe('api');
+    });
+
+    it('derives TPS back to the oldest day written', async () => {
+      const old = Array.from({ length: 5 }, (_, n) => TODAY - 40 * DAY + n);
+      fakeChain([0, 1].map(n => TODAY - 50 * DAY + n).concat(old, times));
+      keepState();
+      stubApiDays(() => [TODAY - 40 * DAY]);
+
+      await updateChain('1', URL, { now: NOW });
+
+      const days = tpsService.updateTpsData.mock.calls.map(([, options]) => options.days);
+      expect(Math.max(...days)).toBe(41);
+      expect(Math.min(...days)).toBe(30);
+    });
+
+    it('saves every state field through the schema', () => {
+      const { schema } = jest.requireActual('../src/models/rpcTxCountState');
+      for (const field of ['backfillDays', 'apiNewestDay', 'backfill', 'feeSource', 'version']) {
+        expect(schema.path(field)).toBeDefined();
+      }
+    });
+
     it('recounts none for a chain counted before the newest day was recorded', async () => {
       fakeChain(times);
       const state = keepState();
@@ -297,7 +331,8 @@ describe('rpcMetricsService.updateChain', () => {
       await updateChain('1', URL, { now: NOW });
 
       expect(stored.get(GasUsed).get(TODAY - 3 * DAY)).toBe('api');
-      expect(stored.get(GasUsed).get(TODAY - 2 * DAY)).toBe('rpc');
+      // Not worth recounting every other metric's days for.
+      expect(stored.get(GasUsed).get(TODAY - 2 * DAY)).toBeUndefined();
       expect(stored.get(TxCount).get(TODAY - 2 * DAY)).toBe('api');
     });
   });
@@ -561,7 +596,7 @@ describe('rpcMetricsService.updateChain', () => {
     expect(days[TODAY - DAY].value).toBe(txOf(50, 59));
     expect(days[TODAY].value).toBe(txOf(60, 64));
     // TPS follows each write, not the end of the run.
-    expect(tpsService.updateTpsData).toHaveBeenCalledWith('1');
+    expect(tpsService.updateTpsData).toHaveBeenCalledWith('1', { days: 30 });
     expect(days[TODAY - 2 * DAY].value).toBe(0);
     expect(days[TODAY - 3 * DAY]).toBeUndefined();
     const saved = RpcTxCountState.updateOne.mock.calls.at(-1)[1].$set;

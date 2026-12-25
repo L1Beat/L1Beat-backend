@@ -33,6 +33,9 @@ const cumulativeTxCountService = createMetricService({
 const MIN_ELAPSED_SECONDS = 60 * 60; // 1 hour
 const FULL_DAY_SECONDS = 24 * 60 * 60;
 
+// Never counted from RPC: the C-Chain has too many transactions for that.
+const RPC_EXCLUDED_CHAINS = new Set(['43114']);
+
 class TpsService {
   /**
    * Derives decimal TPS from the daily txCount already fetched by txCountService
@@ -130,33 +133,36 @@ class TpsService {
   }
 
   /**
-   * Derive TPS after a txCount refresh. A 404 from the metrics API means it
-   * has no series for this chain: hand the chain to rpcMetricsService, which
-   * counts it from the chain's own RPC. The metrics API's earlier rows are
-   * history and stay, quiet (zero) days included. TPS is kept while any
-   * txCount rows remain.
+   * Derive TPS after a txCount refresh. When the metrics API has no series for
+   * this chain (404) or stopped updating it (stale), hand the chain to
+   * rpcMetricsService, which counts it from the chain's own RPC. The metrics API's
+   * earlier rows are history and stay, quiet (zero) days included. TPS is
+   * kept while any txCount rows remain.
    * @param {string} chainId
-   * @param {{ success?: boolean, notFound?: boolean, recordsProcessed?: number }} txCountResult -
+   * @param {{ success?: boolean, notFound?: boolean, stale?: boolean, recordsProcessed?: number }} txCountResult -
    *   Result from txCountService.updateTxCountData
    */
   async syncDerivedTps(chainId, txCountResult) {
     const id = String(chainId);
 
-    if (txCountResult && txCountResult.notFound) {
-      await RpcTxCountState.updateOne({ chainId: id }, { $setOnInsert: { chainId: id } }, { upsert: true });
+    if (txCountResult && (txCountResult.notFound || txCountResult.stale)) {
+      if (!RPC_EXCLUDED_CHAINS.has(id)) {
+        await RpcTxCountState.updateOne({ chainId: id }, { $setOnInsert: { chainId: id } }, { upsert: true });
+      }
 
       if (await TxCount.countDocuments({ chainId: id }) > 0) {
         const result = await this.updateTpsData(id);
-        return { ...result, notFound: true, source: 'rpc' };
+        return { ...result, notFound: !!txCountResult.notFound, stale: !!txCountResult.stale, source: 'rpc' };
       }
 
       const tpsResult = await TPS.deleteMany({ chainId: id });
-      logger.info(`[TPS Update] Metrics API returned 404 for chain ${id} and it has no txCount rows; removed stale TPS rows`, {
+      logger.info(`[TPS Update] Metrics API does not cover chain ${id} and it has no txCount rows; removed stale TPS rows`, {
         tpsDeleted: tpsResult.deletedCount || 0
       });
       return {
         success: true,
-        notFound: true,
+        notFound: !!txCountResult.notFound,
+        stale: !!txCountResult.stale,
         chainId: id,
         recordsProcessed: 0,
         message: 'No txCount series on the metrics API'
