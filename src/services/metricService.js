@@ -7,6 +7,21 @@ const logger = require('../utils/logger');
 // newest day started longer ago than this is no longer live.
 const STALE_AFTER_SECONDS = 3 * 24 * 60 * 60;
 
+const DUPLICATE_KEY = 11000;
+
+// Run upserts that only match rows not counted from RPC. If RPC counting
+// stores a day first, its upsert fails on the unique (chainId, timestamp)
+// index and the RPC row stays; any other error is thrown.
+async function upsertApiDays(model, ops) {
+  try {
+    return await model.bulkWrite(ops, { ordered: false });
+  } catch (error) {
+    const writeErrors = [].concat(error.writeErrors || []);
+    if (writeErrors.length === 0 || writeErrors.some(e => e.code !== DUPLICATE_KEY)) throw error;
+    return error.result || {};
+  }
+}
+
 /**
  * Generic per-chain time-series metric service.
  *
@@ -154,12 +169,14 @@ function createMetricService({ model, metricPath, label, aggregation = 'sum' }) 
               source: 'rpc'
             }));
             const writable = validData.filter(item => !rpcDays.has(Number(item.timestamp)));
-            const result = writable.length === 0 ? { upsertedCount: 0, modifiedCount: 0 } : await model.bulkWrite(
+            const result = writable.length === 0 ? { upsertedCount: 0, modifiedCount: 0 } : await upsertApiDays(
+              model,
               writable.map(item => ({
                 updateOne: {
                   filter: {
                     chainId: chainId,
-                    timestamp: Number(item.timestamp)
+                    timestamp: Number(item.timestamp),
+                    source: { $ne: 'rpc' }
                   },
                   update: {
                     $set: {
@@ -169,8 +186,7 @@ function createMetricService({ model, metricPath, label, aggregation = 'sum' }) 
                   },
                   upsert: true
                 }
-              })),
-              { ordered: false }
+              }))
             );
 
             logger.info(`[${label} Update] Updated chain ${chainId}:`, {

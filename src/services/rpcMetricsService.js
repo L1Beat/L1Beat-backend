@@ -438,14 +438,13 @@ async function updateChain(chainId, rpcUrl, {
     day = newDay(feeSource !== 'none');
   };
 
+  // By txCount, which decides whether a chain is counted from RPC.
   // Saved before any progress or day is: recounting the API's newest day
   // labels it 'rpc', so looking it up again would pick the day before.
   const findApiNewestDay = async () => {
     if (apiNewestDay !== undefined) return;
-    const stored = await Promise.all(METRIC_MODELS.map(model =>
-      model.distinct('timestamp', { chainId, source: { $ne: 'rpc' } })
-    ));
-    const newest = stored.flat().reduce((max, ts) => (max === null || ts > max ? ts : max), null);
+    const stored = await TxCount.distinct('timestamp', { chainId, source: { $ne: 'rpc' } });
+    const newest = stored.reduce((max, ts) => (max === null || ts > max ? ts : max), null);
     await RpcTxCountState.updateOne({ chainId }, { $set: { apiNewestDay: newest } }, { upsert: true });
     apiNewestDay = newest; // only once saved, so a retry looks it up again
   };
@@ -473,12 +472,14 @@ async function updateChain(chainId, rpcUrl, {
       // Days the metrics API already has stay as they are: RPC counts are
       // defined a little differently (activeAddresses runs lower), so they
       // only fill days the API never covered. The API's newest day may be an
-      // unfinished bucket, so RPC counts that one too.
-      const days = [...pending.keys()].filter(ts => ts !== apiNewestDay);
-      const apiDays = new Map(await Promise.all(METRIC_MODELS.map(async model => [
-        model,
-        new Set(await model.distinct('timestamp', { chainId, timestamp: { $in: days }, source: { $ne: 'rpc' } }))
-      ])));
+      // unfinished bucket, so RPC counts that one too, except for a metric the
+      // API has newer days of.
+      const firstDay = Math.min(...pending.keys());
+      const apiDays = new Map(await Promise.all(METRIC_MODELS.map(async model => {
+        const stored = await model.distinct('timestamp', { chainId, timestamp: { $gte: firstDay }, source: { $ne: 'rpc' } });
+        const newest = Math.max(...stored);
+        return [model, new Set(stored.filter(ts => ts !== apiNewestDay || ts < newest))];
+      })));
       const opsByModel = new Map();
       for (const [timestamp, totals] of pending) {
         const activeAddresses = addressSets.has(timestamp) ? addressSets.get(timestamp).size : 0;
@@ -569,13 +570,10 @@ async function updateChain(chainId, rpcUrl, {
 
     // A new chain, or a state from an older version: start live counting at
     // yesterday, and backfill from the day before, down to the metrics API's
-    // newest txCount day if it has one: the days before that are already
-    // stored. (Another metric may be newer: only txCount decides that a chain
-    // is counted from RPC.)
+    // newest day if it has one: the days before that are already stored.
     if (state.version !== STATE_VERSION) {
       await findApiNewestDay();
-      const apiTxDays = await TxCount.distinct('timestamp', { chainId, source: { $ne: 'rpc' } });
-      const floor = apiTxDays.reduce((max, ts) => Math.max(max, ts), today - BACKFILL_DAYS * DAY_SECONDS);
+      const floor = Math.max(today - BACKFILL_DAYS * DAY_SECONDS, apiNewestDay ?? 0);
       await RpcDayAddresses.deleteMany({ chainId });
       const start = await findFirstBlockAtOrAfter(rpcUrl, yesterday, head);
       lastBlock = start - 1;

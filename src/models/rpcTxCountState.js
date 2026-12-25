@@ -25,9 +25,9 @@ const rpcTxCountStateSchema = new mongoose.Schema({
   backfill: mongoose.Schema.Types.Mixed,
   // How many days back the backfill was set up to go.
   backfillDays: Number,
-  // Newest day the metrics API had stored, for any metric, when RPC counting
-  // started on this chain (null if none). Fixed from then on: that day may be
-  // unfinished and is recounted, the API's earlier days are left alone. Unset
+  // Newest txCount day the metrics API had stored when RPC counting started on
+  // this chain (null if none). Fixed from then on: that day may be unfinished
+  // and is recounted, the API's earlier days are left alone. Unset
   // on chains counted before this was recorded: none of their API days are
   // recounted.
   apiNewestDay: Number,

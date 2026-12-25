@@ -170,14 +170,15 @@ class TpsService {
     // The metrics API covers this chain again: stop counting it from RPC. Its
     // rows now overwrite the RPC-counted days, so drop their 'rpc' label.
     if (txCountResult && txCountResult.success && txCountResult.recordsProcessed > 0) {
-      const removed = await RpcTxCountState.deleteOne({ chainId: id });
-      if (removed.deletedCount > 0) {
+      if (await RpcTxCountState.exists({ chainId: id })) {
         await Promise.all([
           ...[TxCount, GasUsed, MaxTps, FeesPaid, AvgGasPrice, ActiveAddresses].map(model =>
             model.updateMany({ chainId: id, source: 'rpc' }, { $unset: { source: 1 } })
           ),
           RpcDayAddresses.deleteMany({ chainId: id })
         ]);
+        // Last, so a failure above is retried on the next update.
+        await RpcTxCountState.deleteOne({ chainId: id });
       }
     }
 

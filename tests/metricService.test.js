@@ -142,6 +142,28 @@ describe('createMetricService updateData failure handling', () => {
     expect(result.error).toMatch(/no valid response/i);
   });
 
+  it('leaves a day RPC counting stores during the update, but reports other write errors', async () => {
+    const timestamp = Math.floor(Date.now() / 1000 / 86400) * 86400;
+    axios.get.mockResolvedValue({ data: { results: [{ timestamp, value: 5 }] } });
+    const failWith = code => Object.assign(new Error('write failed'), { writeErrors: [{ code }], result: { upsertedCount: 0 } });
+    const model = { distinct: jest.fn().mockResolvedValue([]), bulkWrite: jest.fn() };
+    const svc = createMetricService({ model, metricPath: 'txCount', label: 'TxCount' });
+
+    model.bulkWrite.mockRejectedValueOnce(failWith(11000));
+    expect(await svc.updateData('1510', 1)).toMatchObject({ success: true });
+    expect(model.bulkWrite.mock.calls[0][0][0].updateOne.filter).toEqual({ chainId: '1510', timestamp, source: { $ne: 'rpc' } });
+
+    model.bulkWrite.mockRejectedValueOnce(failWith(121));
+    expect(await svc.updateData('1510', 1)).toMatchObject({ success: false });
+  });
+
+  // Mongoose silently drops an upsert that filters on a field not in the schema.
+  it.each(['txCount', 'cumulativeTxCount', 'activeAddresses', 'gasUsed', 'avgGasPrice', 'maxTps', 'feesPaid'])(
+    '%s has the source field updates filter on', name => {
+      expect(jest.requireActual(`../src/models/${name}`).schema.path('source')).toBeDefined();
+    }
+  );
+
   describe('updateData and days counted from RPC', () => {
     const DAY = 24 * 60 * 60;
     const today = Math.floor(Date.now() / 1000 / DAY) * DAY;

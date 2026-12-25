@@ -210,7 +210,7 @@ describe('rpcMetricsService.updateChain', () => {
       for (const model of MODELS) {
         const rows = stored.get(model);
         model.distinct.mockImplementation(async (field, { timestamp }) =>
-          [...rows].filter(([ts, source]) => source !== 'rpc' && (!timestamp || timestamp.$in.includes(ts))).map(([ts]) => ts));
+          [...rows].filter(([ts, source]) => source !== 'rpc' && (!timestamp || ts >= timestamp.$gte)).map(([ts]) => ts));
         model.bulkWrite.mockImplementation(async ops => {
           for (const { updateOne } of ops) rows.set(updateOne.filter.timestamp, 'rpc');
         });
@@ -271,6 +271,9 @@ describe('rpcMetricsService.updateChain', () => {
 
       expect(stored.get(TxCount).get(TODAY - 2 * DAY)).toBe('rpc');
       expect(stored.get(GasUsed).get(TODAY - 2 * DAY)).toBe('api');
+      // txCount's newest day may be unfinished; gasUsed has newer ones.
+      expect(stored.get(TxCount).get(TODAY - 3 * DAY)).toBe('rpc');
+      expect(stored.get(GasUsed).get(TODAY - 3 * DAY)).toBe('api');
     });
 
     it('derives TPS back to the oldest day written', async () => {

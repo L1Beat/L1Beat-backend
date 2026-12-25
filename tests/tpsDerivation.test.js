@@ -19,7 +19,7 @@ jest.mock('../src/models/txCount', () => ({
   countDocuments: jest.fn(),
   updateMany: jest.fn()
 }));
-jest.mock('../src/models/rpcTxCountState', () => ({ updateOne: jest.fn(), deleteOne: jest.fn() }));
+jest.mock('../src/models/rpcTxCountState', () => ({ updateOne: jest.fn(), deleteOne: jest.fn(), exists: jest.fn() }));
 jest.mock('../src/models/gasUsed', () => ({ updateMany: jest.fn() }));
 jest.mock('../src/models/maxTps', () => ({ updateMany: jest.fn() }));
 jest.mock('../src/models/feesPaid', () => ({ updateMany: jest.fn() }));
@@ -220,7 +220,7 @@ describe('tpsService.updateTpsData derivation', () => {
   );
 
   it('stops RPC counting once the metrics API covers the chain again', async () => {
-    RpcTxCountState.deleteOne.mockResolvedValue({ deletedCount: 1 });
+    RpcTxCountState.exists.mockResolvedValue({ _id: 1 });
     captureBulkWrite();
     stubTxCountRows([{ timestamp: NOW_SECONDS - 2 * DAY, value: 1 }]);
 
@@ -234,6 +234,15 @@ describe('tpsService.updateTpsData derivation', () => {
     }
     // Address sets for days it was still counting are dropped too.
     expect(require('../src/models/rpcDayAddresses').deleteMany).toHaveBeenCalledWith({ chainId: '2366' });
+  });
+
+  it('keeps the RPC state when dropping the labels fails, so the next update retries', async () => {
+    RpcTxCountState.exists.mockResolvedValue({ _id: 1 });
+    TxCount.updateMany.mockRejectedValue(new Error('db down'));
+
+    await expect(tpsService.syncDerivedTps('2366', { success: true, recordsProcessed: 30 })).rejects.toThrow('db down');
+
+    expect(RpcTxCountState.deleteOne).not.toHaveBeenCalled();
   });
 
   it('returns a failure result (not a throw) when the write fails', async () => {
