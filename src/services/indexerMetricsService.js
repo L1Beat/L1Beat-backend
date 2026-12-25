@@ -8,7 +8,8 @@ const CumulativeTxCount = require('../models/cumulativeTxCount');
 const tpsService = require('./tpsService');
 
 const C_CHAIN_ID = '43114';
-const DAY_SECONDS = 24 * 60 * 60;
+const HOUR_SECONDS = 60 * 60;
+const DAY_SECONDS = 24 * HOUR_SECONDS;
 const RETRIES = 3;
 
 const sum = (values) => values.reduce((total, value) => total + value, 0);
@@ -65,8 +66,10 @@ async function fetchDays({ name, combine }) {
     hoursByDay.get(day).push([timestamp, value]);
   }
   for (const [day, hours] of hoursByDay) {
-    // The oldest day fetched can be missing its first hours.
-    if (!days.has(day) && hours[0][0] === day) {
+    // With an hour missing, the rest would undercount the day: leave it as
+    // stored until the hour or the day's own value is there.
+    const unbroken = hours.every(([timestamp], i) => timestamp === day + i * HOUR_SECONDS);
+    if (!days.has(day) && unbroken) {
       days.set(day, combine(hours.map(([, value]) => value)));
     }
   }

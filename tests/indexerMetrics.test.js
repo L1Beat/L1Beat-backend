@@ -98,6 +98,17 @@ describe('indexerMetricsService.updateCChain', () => {
     expect(tpsService.updateTpsData).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['missing', [[TODAY + 2 * HOUR, 9], [TODAY, 7]]],
+    ['null', [[TODAY + 2 * HOUR, 9], [TODAY + HOUR, null], [TODAY, 7]]]
+  ])('skips today when an hour in between is %s', async (_, hourly) => {
+    stubIndexer({ daily: [[TODAY - DAY, 500]], hourly });
+
+    await updateCChain();
+
+    for (const model of MODELS) expect(stored(model)).toEqual({ [TODAY - DAY]: 500 });
+  });
+
   it('ignores null values instead of storing 0', async () => {
     stubIndexer({ daily: [[TODAY - DAY, null], [TODAY - 2 * DAY, 8]], hourly: [] });
 
