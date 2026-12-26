@@ -15,7 +15,7 @@ jest.mock('../src/models/activeAddresses', () => ({ bulkWrite: jest.fn(), distin
 jest.mock('../src/models/rpcDayAddresses', () => ({ find: jest.fn(), insertMany: jest.fn(), deleteMany: jest.fn() }));
 jest.mock('../src/models/rpcTxCountState', () => ({ find: jest.fn(), findOne: jest.fn(), updateOne: jest.fn() }));
 jest.mock('../src/models/chain', () => ({ find: jest.fn() }));
-jest.mock('../src/services/tpsService', () => ({ updateTpsData: jest.fn() }));
+jest.mock('../src/services/tpsService', () => ({ updateTpsData: jest.fn(), extendCumulativeTxCount: jest.fn() }));
 
 const axios = require('axios');
 const TxCount = require('../src/models/txCount');
@@ -601,6 +601,7 @@ describe('rpcMetricsService.updateChain', () => {
     expect(result).toMatchObject({ success: true, blocksCounted: 0, caughtUp: false });
     expect(TxCount.bulkWrite).not.toHaveBeenCalled();
     expect(tpsService.updateTpsData).not.toHaveBeenCalled();
+    expect(tpsService.extendCumulativeTxCount).not.toHaveBeenCalled();
     expect(RpcTxCountState.updateOne).toHaveBeenLastCalledWith(
       { chainId: '1' },
       { $set: expect.objectContaining({ lastBlock: 9, day: expect.objectContaining({ tx: 7 }) }) },
@@ -626,6 +627,7 @@ describe('rpcMetricsService.updateChain', () => {
     expect(days[TODAY].value).toBe(txOf(60, 64));
     // TPS follows each write, not the end of the run.
     expect(tpsService.updateTpsData).toHaveBeenCalledWith('1', { days: 30 });
+    expect(tpsService.extendCumulativeTxCount).toHaveBeenCalledWith('1');
     expect(days[TODAY - 2 * DAY].value).toBe(0);
     expect(days[TODAY - 3 * DAY]).toBeUndefined();
     const saved = RpcTxCountState.updateOne.mock.calls.at(-1)[1].$set;

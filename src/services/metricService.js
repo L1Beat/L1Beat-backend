@@ -12,10 +12,10 @@ const DUPLICATE_KEY = 11000;
 // Labels of rows from other sources: rpcMetricsService and indexerMetricsService.
 const OTHER_SOURCES = ['rpc', 'indexer'];
 
-// Run upserts that only match rows without another source's label. If that
-// source stores a day first, the upsert fails on the unique (chainId,
-// timestamp) index and its row stays; any other error is thrown.
-async function upsertApiDays(model, ops) {
+// Run upserts that only match rows of their own source. If another source has
+// stored a day, the upsert fails on the unique (chainId, timestamp) index and
+// that row stays; any other error is thrown.
+async function upsertDays(model, ops) {
   try {
     return await model.bulkWrite(ops, { ordered: false });
   } catch (error) {
@@ -38,8 +38,9 @@ async function upsertApiDays(model, ops) {
  * @param {string}  options.metricPath                Metrics API path segment, e.g. 'activeAddresses'.
  * @param {string}  options.label                     Human label used in log lines, e.g. 'Active Addresses'.
  * @param {'sum'|'avg'} [options.aggregation='sum']   How to combine per-chain values into a network value.
+ * @param {string[]} [options.keepSources]            Labels of rows the API's values never replace.
  */
-function createMetricService({ model, metricPath, label, aggregation = 'sum' }) {
+function createMetricService({ model, metricPath, label, aggregation = 'sum', keepSources = OTHER_SOURCES }) {
   if (!model) throw new Error('createMetricService: model is required');
   if (!metricPath) throw new Error('createMetricService: metricPath is required');
   if (!label) throw new Error('createMetricService: label is required');
@@ -169,23 +170,24 @@ function createMetricService({ model, metricPath, label, aggregation = 'sum' }) 
             const otherDays = new Set(await model.distinct('timestamp', {
               chainId,
               timestamp: { $gte: thirtyDaysAgo },
-              source: { $in: OTHER_SOURCES }
+              source: { $in: keepSources }
             }));
             const writable = validData.filter(item => !otherDays.has(Number(item.timestamp)));
-            const result = writable.length === 0 ? { upsertedCount: 0, modifiedCount: 0 } : await upsertApiDays(
+            const result = writable.length === 0 ? { upsertedCount: 0, modifiedCount: 0 } : await upsertDays(
               model,
               writable.map(item => ({
                 updateOne: {
                   filter: {
                     chainId: chainId,
                     timestamp: Number(item.timestamp),
-                    source: { $nin: OTHER_SOURCES }
+                    source: { $nin: keepSources }
                   },
                   update: {
                     $set: {
                       value: parseFloat(item.value),
                       lastUpdated: new Date()
-                    }
+                    },
+                    $unset: { source: 1 }
                   },
                   upsert: true
                 }
@@ -410,3 +412,4 @@ function createMetricService({ model, metricPath, label, aggregation = 'sum' }) 
 }
 
 module.exports = createMetricService;
+module.exports.upsertDays = upsertDays;

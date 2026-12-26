@@ -22,7 +22,9 @@ const cumulativeTxCountService = createMetricService({
   model: CumulativeTxCount,
   metricPath: 'cumulativeTxCount',
   label: 'Cumulative TxCount',
-  aggregation: 'sum'
+  aggregation: 'sum',
+  // 'rpc' totals are built on the API's last one, so a newer API total wins.
+  keepSources: ['indexer']
 });
 
 // The in-progress (current UTC day) txCount bucket only covers the seconds
@@ -372,6 +374,60 @@ class TpsService {
    */
   async updateCumulativeTxCount(chainId, retryCount = config.api.metrics.rateLimit.maxRetries || 3) {
     return cumulativeTxCountService.updateData(String(chainId), retryCount);
+  }
+
+  /**
+   * Continue the metrics API's cumulative count on a chain counted from RPC, by
+   * adding the daily txCount to it. Stops at the first day without a txCount, so
+   * a day not counted yet never leaves the totals after it too low. A chain the
+   * API has no cumulative count for gets none.
+   * @param {string} chainId - The chain ID
+   * @returns {Promise<Object>} - Result with { success, chainId, recordsProcessed }
+   */
+  async extendCumulativeTxCount(chainId) {
+    const id = String(chainId);
+    try {
+      const [newest, previous] = await CumulativeTxCount.find({ chainId: id, source: { $ne: 'rpc' } })
+        .sort({ timestamp: -1 })
+        .limit(2)
+        .select('-_id timestamp value')
+        .lean();
+      if (!newest) {
+        return { success: true, chainId: id, recordsProcessed: 0 };
+      }
+
+      // The API may have stopped partway through its newest day, so add up from
+      // the day before. Its own rows stay as they are.
+      const base = previous || newest;
+      const txCounts = new Map(
+        (await TxCount.find({ chainId: id, timestamp: { $gt: base.timestamp } })
+          .select('-_id timestamp value')
+          .lean())
+          .map(row => [row.timestamp, Number(row.value)])
+      );
+
+      const ops = [];
+      let total = base.value;
+      for (let day = base.timestamp + FULL_DAY_SECONDS; txCounts.has(day); day += FULL_DAY_SECONDS) {
+        total += txCounts.get(day);
+        if (day <= newest.timestamp) continue;
+        total = Math.max(total, newest.value); // a total never goes down
+        ops.push({
+          updateOne: {
+            filter: { chainId: id, timestamp: day, source: 'rpc' },
+            update: { $set: { value: total, source: 'rpc', lastUpdated: new Date() } },
+            upsert: true
+          }
+        });
+      }
+      if (ops.length > 0) {
+        await createMetricService.upsertDays(CumulativeTxCount, ops);
+      }
+      return { success: true, chainId: id, recordsProcessed: ops.length };
+    } catch (error) {
+      logger.error(`[Cumulative TxCount] Error extending chain ${id}:`, error.message);
+      return { success: false, chainId: id, error: error.message };
+    }
   }
 
   /**
