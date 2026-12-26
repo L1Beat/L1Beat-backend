@@ -45,7 +45,7 @@ describe('tpsService.extendCumulativeTxCount', () => {
     expect(await tpsService.extendCumulativeTxCount(1)).toMatchObject({ success: true, recordsProcessed: 3 });
     expect(written()).toEqual([[2, 115], [3, 115], [4, 122]]);
     expect(CumulativeTxCount.bulkWrite.mock.calls[0][0][0].updateOne).toMatchObject({
-      filter: { chainId: '1' }, update: { $set: { source: 'rpc' } }, upsert: true
+      filter: { chainId: '1', source: 'rpc' }, update: { $set: { source: 'rpc' } }, upsert: true
     });
   });
 
@@ -83,6 +83,12 @@ describe('tpsService.extendCumulativeTxCount', () => {
     stub([], [[1, 10]]);
     expect(await tpsService.extendCumulativeTxCount('1')).toMatchObject({ success: true, recordsProcessed: 0 });
     expect(CumulativeTxCount.bulkWrite).not.toHaveBeenCalled();
+  });
+
+  it('leaves a total the API stores meanwhile', async () => {
+    stub([[0, 100], [1, 110]], [[1, 10], [2, 5]]);
+    CumulativeTxCount.bulkWrite.mockRejectedValueOnce(Object.assign(new Error('duplicate key'), { writeErrors: [{ code: 11000 }] }));
+    expect(await tpsService.extendCumulativeTxCount('1')).toMatchObject({ success: true });
   });
 
   it('reports a database failure instead of throwing', async () => {

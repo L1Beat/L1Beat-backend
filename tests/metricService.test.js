@@ -164,6 +164,20 @@ describe('createMetricService updateData failure handling', () => {
     }
   );
 
+  it('replaces rows of a source not in keepSources and drops their label', async () => {
+    const timestamp = Math.floor(Date.now() / 1000 / 86400) * 86400;
+    axios.get.mockResolvedValueOnce({ data: { results: [{ timestamp, value: 5 }] } });
+    const model = { distinct: jest.fn().mockResolvedValue([]), bulkWrite: jest.fn().mockResolvedValue({}) };
+    const svc = createMetricService({ model, metricPath: 'cumulativeTxCount', label: 'X', keepSources: ['indexer'] });
+
+    await svc.updateData('1510', 1);
+
+    expect(model.distinct.mock.calls[0][1].source).toEqual({ $in: ['indexer'] });
+    expect(model.bulkWrite.mock.calls[0][0][0].updateOne).toMatchObject({
+      filter: { source: { $nin: ['indexer'] } }, update: { $set: { value: 5 }, $unset: { source: 1 } }
+    });
+  });
+
   describe('updateData and days counted from RPC', () => {
     const DAY = 24 * 60 * 60;
     const today = Math.floor(Date.now() / 1000 / DAY) * DAY;

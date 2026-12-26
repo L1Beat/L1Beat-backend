@@ -22,7 +22,9 @@ const cumulativeTxCountService = createMetricService({
   model: CumulativeTxCount,
   metricPath: 'cumulativeTxCount',
   label: 'Cumulative TxCount',
-  aggregation: 'sum'
+  aggregation: 'sum',
+  // 'rpc' totals are built on the API's last one, so a newer API total wins.
+  keepSources: ['indexer']
 });
 
 // The in-progress (current UTC day) txCount bucket only covers the seconds
@@ -177,7 +179,7 @@ class TpsService {
         // The state goes last, so a failed step is retried on the next update.
         // Its RpcDayAddresses stay: an RPC run still going can save the state
         // again and needs them, and a new count starts by dropping them.
-        await Promise.all([TxCount, GasUsed, MaxTps, FeesPaid, AvgGasPrice, ActiveAddresses, CumulativeTxCount].map(model =>
+        await Promise.all([TxCount, GasUsed, MaxTps, FeesPaid, AvgGasPrice, ActiveAddresses].map(model =>
           model.updateMany({ chainId: id, source: 'rpc' }, { $unset: { source: 1 } })
         ));
         await RpcTxCountState.deleteOne({ chainId: id });
@@ -412,14 +414,14 @@ class TpsService {
         total = Math.max(total, newest.value); // a total never goes down
         ops.push({
           updateOne: {
-            filter: { chainId: id, timestamp: day },
+            filter: { chainId: id, timestamp: day, source: 'rpc' },
             update: { $set: { value: total, source: 'rpc', lastUpdated: new Date() } },
             upsert: true
           }
         });
       }
       if (ops.length > 0) {
-        await CumulativeTxCount.bulkWrite(ops, { ordered: false });
+        await createMetricService.upsertDays(CumulativeTxCount, ops);
       }
       return { success: true, chainId: id, recordsProcessed: ops.length };
     } catch (error) {

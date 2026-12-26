@@ -26,7 +26,7 @@ jest.mock('../src/models/feesPaid', () => ({ updateMany: jest.fn() }));
 jest.mock('../src/models/avgGasPrice', () => ({ updateMany: jest.fn() }));
 jest.mock('../src/models/activeAddresses', () => ({ updateMany: jest.fn() }));
 jest.mock('../src/models/rpcDayAddresses', () => ({ deleteMany: jest.fn() }));
-jest.mock('../src/models/cumulativeTxCount', () => ({ updateMany: jest.fn() }));
+jest.mock('../src/models/cumulativeTxCount', () => ({}));
 jest.mock('../src/models/chain', () => ({ find: jest.fn() }));
 // cumulativeTxCount delegates to the shared factory; stub it so requiring
 // tpsService doesn't spin up a real metric service.
