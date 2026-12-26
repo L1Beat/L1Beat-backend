@@ -13,10 +13,9 @@ const { RPC_EXCLUDED_CHAINS } = require('../config/rpcCounting');
 const logger = require('../utils/logger');
 const tpsService = require('./tpsService');
 
-// Daily metrics for chains the metrics API doesn't cover (it returns 404, or
-// data it stopped updating),
-// counted from the chain's own public RPC and stored in the same collections
-// as the metrics API's rows, with source 'rpc'. TPS derivation and the metric
+// Daily metrics for every registry L1 with an RPC, counted from the chain's own
+// public RPC and stored with source 'rpc', in the same collections as the
+// history from Ava Labs' retired metrics API. TPS derivation and the metric
 // routes then work unchanged. Per UTC day, matching the metrics API (checked
 // against it on Beam and Dinari):
 //   txCount      transactions
@@ -438,7 +437,6 @@ async function updateChain(chainId, rpcUrl, {
     day = newDay(feeSource !== 'none');
   };
 
-  // By txCount, which decides whether a chain is counted from RPC.
   // Saved before any progress or day is: recounting the API's newest day
   // labels it 'rpc', so looking it up again would pick the day before.
   const findApiNewestTxDay = async () => {
@@ -687,10 +685,32 @@ async function updateChain(chainId, rpcUrl, {
   }
 }
 
+const rpcUrlOf = (chain) => chain.rpcUrl || (chain.rpcUrls || [])[0];
+
+// The chains to count, least recently updated first (never updated: before
+// those). The database can hold two rows for one chain ID; count it once.
+async function chainsToCount() {
+  const [rows, states] = await Promise.all([
+    Chain.find({ 'registryMetadata.source': 'l1-registry', evmChainId: { $ne: null } })
+      .select('evmChainId chainName rpcUrl rpcUrls')
+      .lean(),
+    RpcTxCountState.find({}).select('chainId lastRunAt').lean()
+  ]);
+  const chainsById = new Map();
+  for (const chain of rows) {
+    const chainId = String(chain.evmChainId);
+    if (/^https?:\/\//.test(rpcUrlOf(chain) || '') && !RPC_EXCLUDED_CHAINS.includes(chainId)) {
+      chainsById.set(chainId, chain);
+    }
+  }
+  const lastRuns = new Map(states.map(({ chainId, lastRunAt }) => [chainId, lastRunAt ? lastRunAt.getTime() : 0]));
+  const lastRun = (chain) => lastRuns.get(String(chain.evmChainId)) || 0;
+  return [...chainsById.values()].sort((a, b) => lastRun(a) - lastRun(b));
+}
+
 /**
- * Update every chain the metrics API doesn't cover (each has an
- * RpcTxCountState row, created by tpsService.syncDerivedTps). Skips if a
- * previous run is still going. Chains run least recently updated first, so
+ * Update every registry chain that has an RPC, except RPC_EXCLUDED_CHAINS.
+ * Skips if a previous run is still going. Chains run least recently updated first, so
  * ones a run's deadline cut off go first next time.
  *
  * Two passes share the run's deadline: first every chain catches up to its
@@ -705,14 +725,7 @@ async function updateAllChains(options = {}) {
   running = true;
   try {
     const { deadline = Date.now() + RUN_BUDGET_MS, ...chainOptions } = options;
-    const states = await RpcTxCountState.find({ chainId: { $nin: RPC_EXCLUDED_CHAINS } }).select('chainId lastRunAt').sort({ lastRunAt: 1 }).lean();
-    const chainsById = new Map(
-      (await Chain.find({ evmChainId: { $in: states.map(s => Number(s.chainId)) } })
-        .select('evmChainId chainName rpcUrl rpcUrls')
-        .lean())
-        .map(chain => [String(chain.evmChainId), chain])
-    );
-    const chains = states.map(s => chainsById.get(s.chainId)).filter(Boolean);
+    const chains = await chainsToCount();
 
     // p-limit starts queued calls in order, and every live call is queued
     // before any backfill call, so backfills only take slots no live call
@@ -723,11 +736,7 @@ async function updateAllChains(options = {}) {
       if (Date.now() >= deadline) {
         return { success: false, chainId, error: 'run deadline reached' };
       }
-      const rpcUrl = chain.rpcUrl || (chain.rpcUrls || [])[0];
-      if (!rpcUrl || !/^https?:\/\//.test(rpcUrl)) {
-        return { success: false, chainId, error: 'no RPC URL' };
-      }
-      return updateChain(chainId, rpcUrl, { ...chainOptions, deadline, liveOnly });
+      return updateChain(chainId, rpcUrlOf(chain), { ...chainOptions, deadline, liveOnly });
     });
     const backfills = [];
     const results = await Promise.all(chains.map(chain => update(chain, true).then(result => {

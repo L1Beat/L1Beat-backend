@@ -769,13 +769,57 @@ describe('rpcMetricsService.updateAllChains', () => {
     expect(axios.post).not.toHaveBeenCalled();
   });
 
-  it('skips the C-Chain even if it has a saved state', async () => {
-    RpcTxCountState.find.mockReturnValue(query([]));
-    Chain.find.mockReturnValue(query([]));
+  // Run over these chains and return the RPCs called, in order.
+  async function chainsRun(chains, states = []) {
+    RpcTxCountState.find.mockReturnValue(query(states));
+    Chain.find.mockReturnValue(query(chains));
+    const result = await updateAllChains({ deadline: Date.now() + 60_000 });
+    return { result, urls: [...new Set(axios.post.mock.calls.map(([url]) => url))] };
+  }
 
-    await updateAllChains();
+  it('counts registry chains with an RPC, without needing a saved state', async () => {
+    axios.post.mockImplementation(async () => { throw httpError(404)(); });
+    instantWaits();
+    RpcTxCountState.findOne.mockReturnValue({ lean: async () => null });
+    TxCount.distinct.mockResolvedValue([]);
 
-    expect(RpcTxCountState.find).toHaveBeenCalledWith({ chainId: { $nin: ['43114'] } });
+    const { result, urls } = await chainsRun([
+      { evmChainId: 1, rpcUrl: 'https://one' },
+      { evmChainId: 2, rpcUrls: ['https://two'] },
+      { evmChainId: 3 },
+      { evmChainId: 4, rpcUrl: 'wss://four' },
+      { evmChainId: 43114, rpcUrl: 'https://c-chain' }
+    ]);
+
+    expect(Chain.find).toHaveBeenCalledWith({ 'registryMetadata.source': 'l1-registry', evmChainId: { $ne: null } });
+    expect(result.chains).toBe(2);
+    expect(urls.sort()).toEqual(['https://one', 'https://two']);
+  });
+
+  it('counts a chain ID with two rows once, using the row that has an RPC', async () => {
+    axios.post.mockImplementation(async () => { throw httpError(404)(); });
+    instantWaits();
+    RpcTxCountState.findOne.mockReturnValue({ lean: async () => null });
+    TxCount.distinct.mockResolvedValue([]);
+
+    const { result, urls } = await chainsRun([{ evmChainId: 1, rpcUrl: 'https://one' }, { evmChainId: 1 }]);
+
+    expect(result.chains).toBe(1);
+    expect(urls).toEqual(['https://one']);
+  });
+
+  it('starts with chains never counted, then the least recently updated', async () => {
+    axios.post.mockImplementation(async () => { throw httpError(404)(); });
+    instantWaits();
+    RpcTxCountState.findOne.mockReturnValue({ lean: async () => null });
+    TxCount.distinct.mockResolvedValue([]);
+
+    const { urls } = await chainsRun(
+      ['a', 'b', 'c'].map((name, i) => ({ evmChainId: i + 1, rpcUrl: `https://${name}` })),
+      [{ chainId: '1', lastRunAt: new Date(2000) }, { chainId: '2', lastRunAt: new Date(1000) }]
+    );
+
+    expect(urls).toEqual(['https://c', 'https://b', 'https://a']);
   });
 
   it('catches every chain up to its head before any chain backfills', async () => {

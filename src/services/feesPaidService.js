@@ -3,16 +3,13 @@ const createMetricService = require('./metricService');
 
 const service = createMetricService({
   model: FeesPaid,
-  metricPath: 'feesPaid',
   label: 'FeesPaid',
   aggregation: 'sum'
 });
 
-// Preserve the original public method names so existing routes/cron callers
+// Preserve the original public method names so existing route callers
 // continue to work unchanged.
 module.exports = {
-  updateFeesPaidData: (chainId, retryCount) => service.updateData(chainId, retryCount),
-  updateAllChainsFeesPaid: () => service.updateAllChains(),
   getFeesPaidHistory: (chainId, days) => service.getHistory(chainId, days),
   getLatestFeesPaid: (chainId) => service.getLatest(chainId),
   getNetworkFeesPaidHistory: (days) => service.getNetworkHistory(days),

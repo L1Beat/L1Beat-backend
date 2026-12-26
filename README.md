@@ -155,12 +155,6 @@ The following environment variables are required for the application to function
 - `GLACIER_VALIDATORS_ENDPOINT` - Endpoint for validators (default: /networks/mainnet/validators)
 - `GLACIER_L1VALIDATORS_ENDPOINT` - Endpoint for L1Validators (default: /networks/mainnet/l1Validators)
 
-- `METRICS_API_BASE` - Base URL for the Metrics API
-- `METRICS_API_TIMEOUT` - Timeout for Metrics API requests in milliseconds (default: 30000)
-- `METRICS_RATE_LIMIT` - Rate limit for Metrics API requests per minute (default: 20)
-- `METRICS_RETRY_DELAY` - Delay before retrying Metrics API requests in milliseconds (default: 2000)
-- `METRICS_MAX_RETRIES` - Maximum number of retries for Metrics API requests (default: 3)
-
 ### Glacier API Rate Limiting (Optional)
 - `GLACIER_RATE_LIMIT` - Limit for Glacier API requests per minute (default: 10)
 - `GLACIER_RETRY_DELAY` - Initial delay before retrying Glacier API requests in milliseconds (default: 5000)

@@ -1,8 +1,7 @@
 const mongoose = require('mongoose');
 
 // Per-chain progress of rpcMetricsService (named for its first metric,
-// txCount). A row exists while the metrics API returns 404 or stale data for
-// the chain; it records how far the chain's blocks have been counted so each
+// txCount). It records how far the chain's blocks have been counted so each
 // run only walks new blocks.
 const rpcTxCountStateSchema = new mongoose.Schema({
   chainId: {

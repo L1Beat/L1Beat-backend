@@ -1,31 +1,9 @@
 const TPS = require('../models/tps');
 const CumulativeTxCount = require('../models/cumulativeTxCount');
 const TxCount = require('../models/txCount');
-const GasUsed = require('../models/gasUsed');
-const MaxTps = require('../models/maxTps');
-const FeesPaid = require('../models/feesPaid');
-const AvgGasPrice = require('../models/avgGasPrice');
-const ActiveAddresses = require('../models/activeAddresses');
-const RpcTxCountState = require('../models/rpcTxCountState');
 const Chain = require('../models/chain');
 const config = require('../config/config');
-const { RPC_EXCLUDED_CHAINS } = require('../config/rpcCounting');
 const logger = require('../utils/logger');
-const createMetricService = require('./metricService');
-
-// Cumulative transaction count is a plain day-bucketed metric, so it reuses the
-// shared metric factory (fetch + rate-limit + retry + upsert) like every other
-// metric service. TPS itself is NOT fetched from the API: it is derived below
-// from the daily `txCount` that txCountService already stores, avoiding a second
-// identical request to /metrics/txCount per chain.
-const cumulativeTxCountService = createMetricService({
-  model: CumulativeTxCount,
-  metricPath: 'cumulativeTxCount',
-  label: 'Cumulative TxCount',
-  aggregation: 'sum',
-  // 'rpc' totals are built on the API's last one, so a newer API total wins.
-  keepSources: ['indexer']
-});
 
 // The in-progress (current UTC day) txCount bucket only covers the seconds
 // elapsed so far. Dividing by a tiny window produces wildly inflated or (at
@@ -41,11 +19,11 @@ const MIN_NETWORK_DAY_SECONDS = 12 * 60 * 60; // 12 hours
 
 class TpsService {
   /**
-   * Derives decimal TPS from the daily txCount already fetched by txCountService
-   * and stores it in the TPS collection. Makes no external API call.
+   * Derives decimal TPS from the stored daily txCount and stores it in the TPS
+   * collection.
    *
-   * For a completed day TPS = txCount / 86400 (matching the metrics API's
-   * integer avgTps but with decimal precision). For the in-progress day TPS =
+   * For a completed day TPS = txCount / 86400 (with decimal precision). For
+   * the in-progress day TPS =
    * txCountSoFar / secondsElapsedSoFar, but only once MIN_ELAPSED_SECONDS have
    * passed so the value isn't divided by a tiny (or zero) denominator.
    *
@@ -135,60 +113,6 @@ class TpsService {
     }
   }
 
-  /**
-   * Derive TPS after a txCount refresh. When the metrics API has no series for
-   * this chain (404) or stopped updating it (stale), hand the chain to
-   * rpcMetricsService, which counts it from the chain's own RPC. The metrics API's
-   * earlier rows are history and stay, quiet (zero) days included. TPS is
-   * kept while any txCount rows remain.
-   * @param {string} chainId
-   * @param {{ success?: boolean, notFound?: boolean, stale?: boolean, recordsProcessed?: number }} txCountResult -
-   *   Result from txCountService.updateTxCountData
-   */
-  async syncDerivedTps(chainId, txCountResult) {
-    const id = String(chainId);
-
-    if (txCountResult && (txCountResult.notFound || txCountResult.stale)) {
-      if (!RPC_EXCLUDED_CHAINS.includes(id)) {
-        await RpcTxCountState.updateOne({ chainId: id }, { $setOnInsert: { chainId: id } }, { upsert: true });
-      }
-
-      if (await TxCount.countDocuments({ chainId: id }) > 0) {
-        const result = await this.updateTpsData(id);
-        return { ...result, notFound: !!txCountResult.notFound, stale: !!txCountResult.stale, source: 'rpc' };
-      }
-
-      const tpsResult = await TPS.deleteMany({ chainId: id });
-      logger.info(`[TPS Update] Metrics API does not cover chain ${id} and it has no txCount rows; removed stale TPS rows`, {
-        tpsDeleted: tpsResult.deletedCount || 0
-      });
-      return {
-        success: true,
-        notFound: !!txCountResult.notFound,
-        stale: !!txCountResult.stale,
-        chainId: id,
-        recordsProcessed: 0,
-        message: 'No txCount series on the metrics API'
-      };
-    }
-
-    // The metrics API covers this chain again: stop counting it from RPC. Its
-    // rows now overwrite the RPC-counted days, so drop their 'rpc' label.
-    if (txCountResult && txCountResult.success && txCountResult.recordsProcessed > 0) {
-      if (await RpcTxCountState.exists({ chainId: id })) {
-        // The state goes last, so a failed step is retried on the next update.
-        // Its RpcDayAddresses stay: an RPC run still going can save the state
-        // again and needs them, and a new count starts by dropping them.
-        await Promise.all([TxCount, GasUsed, MaxTps, FeesPaid, AvgGasPrice, ActiveAddresses].map(model =>
-          model.updateMany({ chainId: id, source: 'rpc' }, { $unset: { source: 1 } })
-        ));
-        await RpcTxCountState.deleteOne({ chainId: id });
-      }
-    }
-
-    return this.updateTpsData(chainId);
-  }
-
   async getTpsHistory(chainId, days = 30) {
     try {
       const existingData = await TPS.countDocuments({ chainId });
@@ -223,10 +147,9 @@ class TpsService {
         .select('-_id timestamp value')
         .lean();
 
-      // Don't fetch from API during chain list requests - let cron handle it
       if (!latest) {
-        logger.debug(`No TPS data found for chain ${chainId}, will be fetched by cron job`);
-        return null; // Return null instead of triggering slow API call
+        logger.debug(`No TPS data found for chain ${chainId}`);
+        return null;
       }
 
       return latest;
@@ -366,18 +289,7 @@ class TpsService {
   }
 
   /**
-   * Updates cumulative transaction count data for a specific chain via the shared
-   * metric factory.
-   * @param {string} chainId - The chain ID
-   * @param {number} retryCount - Number of retry attempts
-   * @returns {Promise<Object>} - The result of the update operation
-   */
-  async updateCumulativeTxCount(chainId, retryCount = config.api.metrics.rateLimit.maxRetries || 3) {
-    return cumulativeTxCountService.updateData(String(chainId), retryCount);
-  }
-
-  /**
-   * Continue the metrics API's cumulative count on a chain counted from RPC, by
+   * Continue the retired metrics API's cumulative count on a chain counted from RPC, by
    * adding the daily txCount to it. Stops at the first day without a txCount, so
    * a day not counted yet never leaves the totals after it too low. A chain the
    * API has no cumulative count for gets none.
@@ -421,7 +333,7 @@ class TpsService {
         });
       }
       if (ops.length > 0) {
-        await createMetricService.upsertDays(CumulativeTxCount, ops);
+        await CumulativeTxCount.bulkWrite(ops, { ordered: false });
       }
       return { success: true, chainId: id, recordsProcessed: ops.length };
     } catch (error) {
@@ -445,13 +357,6 @@ class TpsService {
       if (cachedData) {
         logger.debug('Returning cached TxCount history data');
         return cachedData;
-      }
-
-      const existingData = await CumulativeTxCount.countDocuments({ chainId });
-
-      if (existingData === 0) {
-        logger.info(`No TxCount history found for chain ${chainId}, fetching from API...`);
-        await this.updateCumulativeTxCount(chainId, config.api.metrics.rateLimit.maxRetries);
       }
 
       const cutoffDate = Math.floor(Date.now() / 1000) - (days * 24 * 60 * 60);
@@ -492,19 +397,10 @@ class TpsService {
         return cachedData;
       }
 
-      let latest = await CumulativeTxCount.findOne({ chainId })
+      const latest = await CumulativeTxCount.findOne({ chainId })
         .sort({ timestamp: -1 })
         .select('-_id timestamp value')
         .lean();
-
-      if (!latest) {
-        logger.info(`No TxCount data found for chain ${chainId}, fetching from API...`);
-        await this.updateCumulativeTxCount(chainId, config.api.metrics.rateLimit.maxRetries);
-        latest = await CumulativeTxCount.findOne({ chainId })
-          .sort({ timestamp: -1 })
-          .select('-_id timestamp value')
-          .lean();
-      }
 
       // Cache the result for 5 minutes
       if (latest) {
