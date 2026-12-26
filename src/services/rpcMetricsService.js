@@ -504,6 +504,7 @@ async function updateChain(chainId, rpcUrl, {
       await tpsService.updateTpsData(chainId, {
         days: Math.max(30, Math.ceil((now - oldestWritten) / DAY_SECONDS))
       });
+      await tpsService.extendCumulativeTxCount(chainId);
     }
     lastSave = Date.now();
     await RpcTxCountState.updateOne(
