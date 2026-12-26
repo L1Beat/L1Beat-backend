@@ -33,6 +33,10 @@ const cumulativeTxCountService = createMetricService({
 const MIN_ELAPSED_SECONDS = 60 * 60; // 1 hour
 const FULL_DAY_SECONDS = 24 * 60 * 60;
 
+// The network total leaves the in-progress day out until this much of it has
+// passed: counts arrive an hour or more late, so an early total reads far too low.
+const MIN_NETWORK_DAY_SECONDS = 12 * 60 * 60; // 12 hours
+
 class TpsService {
   /**
    * Derives decimal TPS from the daily txCount already fetched by txCountService
@@ -230,90 +234,42 @@ class TpsService {
     }
   }
 
+  /**
+   * Network TPS: the sum of one day per chain. Until MIN_NETWORK_DAY_SECONDS into
+   * the UTC day that is yesterday, then today. A chain without a row for the
+   * preferred day uses its other one; rows older than yesterday never count.
+   */
   async getNetworkTps() {
     try {
       const chains = await Chain.find({ evmChainId: { $exists: true, $ne: null } }).select('evmChainId').lean();
 
       const currentTime = Math.floor(Date.now() / 1000);
-      const oneDayAgo = currentTime - (24 * 60 * 60);
+      const today = currentTime - (currentTime % FULL_DAY_SECONDS);
+      const preferToday = currentTime - today >= MIN_NETWORK_DAY_SECONDS;
 
-      // Add more detailed initial logging
-      logger.info('Network TPS calculation - Time boundaries:', {
-        currentTime: new Date(currentTime * 1000).toISOString(),
-        oneDayAgo: new Date(oneDayAgo * 1000).toISOString(),
-        currentTimestamp: currentTime,
-        oneDayAgoTimestamp: oneDayAgo
-      });
+      const rows = await TPS.find({
+        chainId: { $in: chains.map(chain => String(chain.evmChainId)) },
+        timestamp: { $gte: today - FULL_DAY_SECONDS, $lte: currentTime }
+      })
+        .sort({ timestamp: -1 })
+        .select('-_id chainId timestamp value')
+        .lean();
 
-      // First get all TPS records for debugging
-      const allTpsRecords = await TPS.find({
-        timestamp: { $gte: oneDayAgo }
-      }).lean();
-
-      logger.info('All TPS records in last 24h:', {
-        count: allTpsRecords.length,
-        uniqueChains: [...new Set(allTpsRecords.map(r => r.chainId))].length,
-        timeRange: {
-          oldest: allTpsRecords.length ? new Date(Math.min(...allTpsRecords.map(r => r.timestamp * 1000))).toISOString() : null,
-          newest: allTpsRecords.length ? new Date(Math.max(...allTpsRecords.map(r => r.timestamp * 1000))).toISOString() : null
+      // Rows are newest first, so the first one seen is the chain's newest.
+      const byChain = new Map();
+      for (const row of rows) {
+        const chosen = byChain.get(row.chainId);
+        if (!chosen || (!preferToday && chosen.timestamp >= today)) {
+          byChain.set(row.chainId, row);
         }
-      });
-
-      const latestTpsPromises = chains.map(chain =>
-        TPS.findOne({
-          chainId: String(chain.evmChainId),
-          timestamp: { $gte: oneDayAgo, $lte: currentTime } // Add upper bound
-        })
-          .sort({ timestamp: -1 })
-          .select('value timestamp chainId')
-          .lean()
-      );
-
-      const tpsResults = await Promise.all(latestTpsPromises);
-      const validResults = tpsResults.filter(result => {
-        if (!result) return false;
-
-        // Validate the timestamp is reasonable
-        const timestamp = result.timestamp;
-        const isValid = timestamp >= oneDayAgo && timestamp <= currentTime;
-
-        if (!isValid) {
-          logger.warn(`Invalid timestamp for chain ${result.chainId}:`, {
-            timestamp: new Date(timestamp * 1000).toISOString(),
-            value: result.value
-          });
-        }
-
-        return isValid;
-      });
-
-      // Detailed logging of valid results
-      logger.info('Network TPS calculation - Valid Results:', {
-        totalChains: chains.length,
-        validResults: validResults.length,
-        chainDetails: validResults.map(r => ({
-          chainId: r.chainId,
-          tps: r.value,
-          timestamp: new Date(r.timestamp * 1000).toISOString()
-        })),
-        environment: process.env.NODE_ENV
-      });
-
-      const timestamps = validResults.map(r => r.timestamp);
-      const futureTimestamps = timestamps.filter(t => t > currentTime);
-      if (futureTimestamps.length > 0) {
-        logger.warn('Found future timestamps:', {
-          count: futureTimestamps.length,
-          timestamps: futureTimestamps.map(t => new Date(t * 1000).toISOString())
-        });
       }
+      const validResults = [...byChain.values()];
+      const timestamps = validResults.map(r => r.timestamp);
 
       logger.info('Network TPS calculation:', {
         totalChains: chains.length,
         validResults: validResults.length,
-        oldestTimestamp: validResults.length ? new Date(Math.min(...timestamps) * 1000).toISOString() : null,
-        newestTimestamp: validResults.length ? new Date(Math.max(...timestamps) * 1000).toISOString() : null,
-        currentTime: new Date(currentTime * 1000).toISOString(),
+        day: preferToday ? 'today' : 'yesterday',
         environment: process.env.NODE_ENV
       });
 
@@ -332,7 +288,8 @@ class TpsService {
       const latestTimestamp = Math.max(...timestamps);
       const dataAge = Math.max(0, Math.floor((currentTime - latestTimestamp) / 60)); // Convert to minutes
 
-      if (dataAge > 24 * 60) { // More than 24 hours in minutes
+      // Yesterday's row is up to 36 hours old when today takes over
+      if (dataAge > 36 * 60) {
         logger.warn(`TPS data is ${dataAge} minutes old (${(dataAge/60).toFixed(1)} hours)`);
       }
 
