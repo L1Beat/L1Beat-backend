@@ -64,8 +64,6 @@ const validators = {
   // Chain routes
   getChainById: [validationRules.chainId],
 
-  getChainValidators: [validationRules.chainId],
-
   // TPS routes
   getTpsHistory: [validationRules.chainId, validationRules.days],
 

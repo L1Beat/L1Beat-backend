@@ -5,7 +5,6 @@ A Node.js backend service for the L1Beat, providing API endpoints for Avalanche 
 ## Features
 
 - **Chain Data**: Fetch and store information about Avalanche chains
-- **Validator Data**: Track validators for each chain
 - **TPS Metrics**: Track transactions per second for each chain and the entire network
 - **Caching**: In-memory caching for improved performance
 - **Structured Logging**: Comprehensive logging system
@@ -14,7 +13,7 @@ A Node.js backend service for the L1Beat, providing API endpoints for Avalanche 
 ## Tech Stack
 
 - **Node.js** and **Express**: Backend framework
-- **MongoDB**: Database for storing chain, validator, and TPS data
+- **MongoDB**: Database for storing chain and TPS data
 - **Mongoose**: MongoDB object modeling
 - **Winston**: Structured logging
 - **Helmet**: Security headers
@@ -28,7 +27,6 @@ A Node.js backend service for the L1Beat, providing API endpoints for Avalanche 
 
 - `GET /api/chains`: Get all chains
 - `GET /api/chains/:chainId`: Get a specific chain by ID
-- `GET /api/chains/:chainId/validators`: Get validators for a specific chain
 
 ### TPS Endpoints
 
@@ -152,8 +150,6 @@ The following environment variables are required for the application to function
 ### External API Configuration
 - `GLACIER_API_BASE` - Base URL for the Glacier API
 - `GLACIER_API_TIMEOUT` - Timeout for Glacier API requests in milliseconds (default: 30000)
-- `GLACIER_VALIDATORS_ENDPOINT` - Endpoint for validators (default: /networks/mainnet/validators)
-- `GLACIER_L1VALIDATORS_ENDPOINT` - Endpoint for L1Validators (default: /networks/mainnet/l1Validators)
 
 ### Glacier API Rate Limiting (Optional)
 - `GLACIER_RATE_LIMIT` - Limit for Glacier API requests per minute (default: 10)
