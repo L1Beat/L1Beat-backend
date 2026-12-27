@@ -113,7 +113,6 @@ class RegistryService {
         },
 
         tps: null,
-        validators: [],
         cumulativeTxCount: null,
       };
 
@@ -186,10 +185,9 @@ class RegistryService {
       return { target: null, duplicateIds: [] };
     }
 
-    // Keep the row that already has validators, otherwise the pre-move row,
-    // so a duplicate insert from an earlier subnet-id upsert does not win.
-    const target = candidates.find(doc => Array.isArray(doc.validators) && doc.validators.length > 0)
-      || candidates.find(doc => doc.subnetId !== chainData.subnetId)
+    // Keep the pre-move row, so a duplicate insert from an earlier subnet-id
+    // upsert does not win.
+    const target = candidates.find(doc => doc.subnetId !== chainData.subnetId)
       || candidates[0];
 
     const duplicateIds = [];
@@ -265,11 +263,11 @@ class RegistryService {
 
                 nativeToken: chainData.nativeToken,
                 registryMetadata: chainData.registryMetadata,
+                lastUpdated: new Date(),
               },
               $setOnInsert: {
                 tps: null,
-                cumulativeTxCount: null,
-                validators: []
+                cumulativeTxCount: null
               }
             },
             {

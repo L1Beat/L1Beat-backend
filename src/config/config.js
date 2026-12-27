@@ -37,14 +37,6 @@ const config = {
       baseUrl: process.env.GLACIER_API_BASE,
       apiKey: process.env.GLACIER_API_KEY, // API key for increased rate limits
       timeout: parseInt(process.env.GLACIER_API_TIMEOUT || "30000"),
-      endpoints: {
-        validators:
-          process.env.GLACIER_VALIDATORS_ENDPOINT ||
-          "/networks/mainnet/validators",
-        l1Validators:
-          process.env.GLACIER_L1VALIDATORS_ENDPOINT ||
-          "/networks/mainnet/l1Validators",
-      },
       rateLimit: {
         requestsPerMinute: parseInt(process.env.GLACIER_RATE_LIMIT || "10"), // Conservative limit by default
         retryDelay: parseInt(process.env.GLACIER_RETRY_DELAY || "5000"), // Start with 5s delay
@@ -58,12 +50,6 @@ const config = {
     indexer: {
       baseUrl: process.env.INDEXER_API_BASE || "https://api.l1beat.io",
       timeout: parseInt(process.env.INDEXER_API_TIMEOUT || "30000"),
-    },
-    // Alternative validator endpoints for chains that don't use Glacier or need custom endpoints
-    alternativeValidators: {
-      // Define endpoints for specific chains that need alternative validator sources
-      // Format: 'chainId': 'API endpoint URL'
-      // Example: 'mychain': 'https://api.mychain.com/validators'
     },
   },
 
@@ -104,7 +90,6 @@ const config = {
 
   // Cron schedules
   cron: {
-    chainUpdate: "0 * * * *", // Every hour
     tpsVerification: "*/15 * * * *", // Every 15 minutes
     teleporterUpdate: "0 * * * *", // Every hour
   },
@@ -131,7 +116,6 @@ const config = {
 
   // Update your existing cron object:
   cron: {
-    chainUpdate: "0 * * * *", // Every hour
     tpsVerification: "*/15 * * * *", // Every 15 minutes
     teleporterUpdate: "0 * * * *", // Every hour
     blogSync: "0 */12 * * *", // Every 12 hours

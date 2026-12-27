@@ -223,7 +223,6 @@ describe('Chain Model', () => {
         rpcUrl: 'https://rpc.test.com',
         wsUrl: 'wss://ws.test.com',
         isTestnet: false,
-        validators: [],
 
         // New registry fields
         categories: ['DeFi'],
@@ -396,15 +395,13 @@ describe('Chain Model', () => {
         vmId: 'vm-123',
         vmName: 'EVM',
         explorerUrl: 'https://explorer.old.com',
-        rpcUrl: 'https://rpc.old.com',
-        validators: []
+        rpcUrl: 'https://rpc.old.com'
       };
 
       const chain = new Chain(oldChainData);
 
       expect(chain.blockchainId).toBe(oldChainData.blockchainId);
       expect(chain.chainName).toBe(oldChainData.chainName);
-      expect(chain.validators).toEqual(oldChainData.validators);
 
       // Registry array fields default to empty arrays in Mongoose
       expect(Array.isArray(chain.categories)).toBe(true);

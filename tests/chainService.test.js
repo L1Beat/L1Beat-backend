@@ -197,87 +197,6 @@ describe('Chain Service', () => {
     }, 30000);
   });
 
-  describe('enrichChainWithGlacierData', () => {
-    it('should enrich chain with validator data', async () => {
-      const testChainData = {
-        chainId: 'test-chain-id',
-        chainName: 'Test Chain',
-        subnetId: 'test-subnet-id',
-        categories: ['TEST'],
-        network: 'mainnet',
-        rpcUrls: ['https://test.rpc'],
-        validators: [],
-        tps: null
-      };
-
-      // Note: This test may need mocking for Glacier API
-      // For now, we test that the method exists and handles data correctly
-      const enriched = await chainService.enrichChainWithGlacierData(testChainData);
-
-      expect(enriched).toBeDefined();
-      expect(enriched.chainId).toBe(testChainData.chainId);
-      expect(enriched.chainName).toBe(testChainData.chainName);
-      expect(enriched.categories).toEqual(testChainData.categories);
-    }, 30000);
-
-    it('should preserve registry metadata when enriching', async () => {
-      const testChainData = {
-        chainId: 'test-chain-id',
-        chainName: 'Test Chain',
-        subnetId: 'test-subnet-id',
-        categories: ['TEST'],
-        website: 'https://test.com',
-        socials: [{ name: 'twitter', url: 'https://twitter.com/test' }],
-        network: 'mainnet',
-        rpcUrls: ['https://test.rpc'],
-        validators: [],
-        tps: null
-      };
-
-      const enriched = await chainService.enrichChainWithGlacierData(testChainData);
-
-      expect(enriched.categories).toEqual(testChainData.categories);
-      expect(enriched.website).toBe(testChainData.website);
-      expect(enriched.socials).toEqual(testChainData.socials);
-      expect(enriched.network).toBe(testChainData.network);
-    }, 30000);
-
-    it('should handle chains without subnetId', async () => {
-      const testChainData = {
-        chainId: 'test-chain-id',
-        chainName: 'Test Chain',
-        categories: ['TEST'],
-        network: 'mainnet',
-        rpcUrls: [],
-        validators: [],
-        tps: null
-      };
-
-      const enriched = await chainService.enrichChainWithGlacierData(testChainData);
-
-      expect(enriched).toBeDefined();
-      expect(enriched.validators).toBeDefined();
-      expect(Array.isArray(enriched.validators)).toBe(true);
-    }, 30000);
-
-    it('should set lastUpdated timestamp', async () => {
-      const testChainData = {
-        chainId: 'test-chain-id',
-        chainName: 'Test Chain',
-        categories: ['TEST'],
-        network: 'mainnet',
-        rpcUrls: [],
-        validators: [],
-        tps: null
-      };
-
-      const enriched = await chainService.enrichChainWithGlacierData(testChainData);
-
-      expect(enriched.lastUpdated).toBeDefined();
-      expect(enriched.lastUpdated).toBeInstanceOf(Date);
-    }, 30000);
-  });
-
   describe('Cache invalidation', () => {
     it('should invalidate cache when updating chain', async () => {
       // This test verifies that cache is properly invalidated
@@ -320,7 +239,6 @@ describe('Chain Service', () => {
         // Original fields
         expect(chain).toHaveProperty('chainId');
         expect(chain).toHaveProperty('chainName');
-        expect(chain).toHaveProperty('validatorCount'); // Backend returns validatorCount instead of validators array
 
         // Registry fields (may be undefined for some chains)
         expect(chain).toHaveProperty('categories');
@@ -328,7 +246,7 @@ describe('Chain Service', () => {
       }
     }, 30000);
 
-    it('should merge registry and Glacier data correctly', async () => {
+    it('should keep registry metadata', async () => {
       const chains = await chainService.getAllChains();
 
       if (chains.length > 0) {
@@ -338,10 +256,6 @@ describe('Chain Service', () => {
         if (chain.categories) {
           expect(Array.isArray(chain.categories)).toBe(true);
         }
-
-        // And Glacier live data
-        expect(chain).toHaveProperty('validatorCount'); // Backend returns validatorCount instead of validators array
-        expect(typeof chain.validatorCount).toBe('number');
       }
     }, 30000);
   });

@@ -4,14 +4,12 @@ const cors = require('cors');
 const cron = require('node-cron');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
-const pLimit = require('p-limit');
 const mongoose = require('mongoose');
 const axios = require('axios');
 const config = require('./config/config');
 const connectDB = require('./config/db');
 const chainRoutes = require('./routes/chainRoutes');
 const Chain = require('./models/chain');
-const chainService = require('./services/chainService');
 const tpsRoutes = require('./routes/tpsRoutes');
 const rpcMetricsService = require('./services/rpcMetricsService');
 const indexerMetricsService = require('./services/indexerMetricsService');
@@ -28,7 +26,6 @@ const metricsRoutes = require('./routes/metricsRoutes');
 const treasuryRoutes = require('./routes/treasuryRoutes');
 const publicApiRoutes = require('./routes/publicApiRoutes');
 const teleporterRoutes = require('./routes/teleporterRoutes');
-const validatorRoutes = require('./routes/validatorRoutes');
 const logger = require('./utils/logger');
 const blogRoutes = require('./routes/blogRoutes');
 const authorRoutes = require('./routes/authorRoutes');
@@ -234,47 +231,6 @@ const initializeDataUpdates = async () => {
     await registryService.syncToDatabase(Chain);
     logger.info('[REGISTRY] Registry sync complete');
 
-    // Fetch validators from Glacier for registry chains
-    logger.info('[GLACIER] Fetching validators for registry chains...');
-    const dbChains = await Chain.find({ 'registryMetadata.source': 'l1-registry' });
-    logger.info(`[GLACIER] Found ${dbChains.length} registry chains to update validators for`);
-
-    // Process chains in parallel with concurrency limit
-    const initLimit = pLimit(15); // Process 15 chains concurrently
-    const initStartTime = Date.now();
-
-    const initPromises = dbChains.map(dbChain =>
-      initLimit(async () => {
-        try {
-          // Only fetch validators, don't update chain metadata
-          if (dbChain.subnetId) {
-            logger.debug(`[GLACIER] Fetching validators for ${dbChain.chainName} (${dbChain.subnetId})`);
-            const validators = await chainService.fetchValidators(dbChain.subnetId, dbChain.evmChainId);
-
-            if (validators && validators.length > 0) {
-              await chainService.updateValidatorsOnly(dbChain.subnetId, validators);
-              logger.info(`[GLACIER] Updated ${validators.length} validators for ${dbChain.chainName}`);
-            }
-          }
-
-          return { success: true, chain: dbChain.chainName };
-        } catch (error) {
-          logger.error(`[GLACIER] Error updating validators for ${dbChain.chainName}:`, {
-            message: error.message,
-            chainId: dbChain.chainId
-          });
-          return { success: false, chain: dbChain.chainName, error: error.message };
-        }
-      })
-    );
-
-    const results = await Promise.allSettled(initPromises);
-    const successes = results.filter(r => r.status === 'fulfilled' && r.value?.success).length;
-    const failures = results.filter(r => r.status === 'rejected' || (r.status === 'fulfilled' && !r.value?.success)).length;
-    
-    const initDuration = ((Date.now() - initStartTime) / 1000).toFixed(2);
-    logger.info(`[INIT] Completed initial data load for ${dbChains.length} chains in ${initDuration}s (${successes} succeeded, ${failures} failed)`);
-
     // Verify chains were saved
     const savedChains = await Chain.find();
     logger.info('Chains in database:', {
@@ -334,56 +290,6 @@ const initializeDataUpdates = async () => {
 
   // Set up scheduled updates for both production and development
   logger.info('Setting up update schedules...');
-
-  // Validator updates every hour
-  cron.schedule(config.cron.chainUpdate, async () => {
-    const cronStartTime = Date.now();
-    try {
-      logger.info(`[CRON] Starting scheduled validator update at ${new Date().toISOString()}`);
-
-      // Fetch registry chains from database
-      const dbChains = await Chain.find({ 'registryMetadata.source': 'l1-registry' });
-      logger.info(`[CRON] Found ${dbChains.length} registry chains to update`);
-
-      // Process chains in parallel with concurrency limit
-      const limit = pLimit(15); // Process 15 chains concurrently
-
-      const updatePromises = dbChains.map(dbChain =>
-        limit(async () => {
-          try {
-            // Only fetch validators from Glacier, don't update chain metadata
-            if (dbChain.subnetId) {
-              const validators = await chainService.fetchValidators(dbChain.subnetId, dbChain.evmChainId);
-
-              if (validators && validators.length > 0) {
-                await chainService.updateValidatorsOnly(dbChain.subnetId, validators);
-              }
-            }
-
-            logger.info(`[CRON] Successfully updated ${dbChain.chainName}`);
-            return { success: true };
-          } catch (error) {
-            logger.error(`[CRON] Error updating ${dbChain.chainName}:`, {
-              message: error.message,
-              subnetId: dbChain.subnetId
-            });
-            return { success: false };
-          }
-        })
-      );
-
-      const results = await Promise.allSettled(updatePromises);
-      const successCount = results.filter(r => r.status === 'fulfilled' && r.value && r.value.success).length;
-      const failureCount = results.filter(r => r.status === 'rejected' || (r.status === 'fulfilled' && (!r.value || !r.value.success))).length;
-
-      const cronDuration = ((Date.now() - cronStartTime) / 1000 / 60).toFixed(2);
-      logger.info(`[CRON] Completed update cycle in ${cronDuration} minutes (${successCount} succeeded, ${failureCount} failed)`);
-      logger.info(`[CRON] Updated ${successCount} chains with validators`);
-    } catch (error) {
-      const cronDuration = ((Date.now() - cronStartTime) / 1000 / 60).toFixed(2);
-      logger.error(`[CRON] Validator update failed after ${cronDuration} minutes:`, error);
-    }
-  });
 
   // Teleporter data updates every hour
   cron.schedule(config.cron.teleporterUpdate, async () => {
@@ -648,7 +554,6 @@ app.use('/api', metricsRoutes);
 app.use('/api', treasuryRoutes);
 app.use('/api', cumulativeTxCountRoutes);
 app.use('/api', teleporterRoutes);
-app.use('/api', validatorRoutes);
 app.use('/api', blogRoutes);
 app.use('/api/authors', authorRoutes);
 

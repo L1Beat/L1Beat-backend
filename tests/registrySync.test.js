@@ -12,7 +12,6 @@ const registryService = require('../src/services/registryService');
 function memoryChains(initial) {
   const docs = initial.map((doc, index) => ({
     _id: doc._id || `id-${index + 1}`,
-    validators: [],
     ...doc
   }));
 
@@ -76,7 +75,6 @@ describe('registryService.syncToDatabase subnet moves', () => {
       chainId: '2JepXG35p5i2old',
       chainName: 'FRQTAL',
       evmChainId: 62789,
-      validators: [{ nodeId: 'NodeID-kept' }],
       registryMetadata: { folderName: 'frqtal', source: 'l1-registry' }
     }]);
     registryService.chains = [
@@ -97,8 +95,7 @@ describe('registryService.syncToDatabase subnet moves', () => {
       subnetId: newSubnet,
       blockchainId: '2FJM6WqyDGX2new',
       evmChainId: 62786,
-      chainName: 'FRQTAL',
-      validators: [{ nodeId: 'NodeID-kept' }]
+      chainName: 'FRQTAL'
     });
   });
 
@@ -110,7 +107,6 @@ describe('registryService.syncToDatabase subnet moves', () => {
         blockchainId: '2JepXG35p5i2old',
         chainName: 'FRQTAL',
         evmChainId: 62789,
-        validators: [{ nodeId: 'NodeID-kept' }],
         registryMetadata: { folderName: 'frqtal', source: 'l1-registry' }
       },
       {
@@ -119,7 +115,6 @@ describe('registryService.syncToDatabase subnet moves', () => {
         blockchainId: '2FJM6WqyDGX2new',
         chainName: 'FRQTAL',
         evmChainId: 62786,
-        validators: [],
         registryMetadata: { folderName: 'frqtal', source: 'l1-registry' }
       }
     ]);
@@ -140,7 +135,6 @@ describe('registryService.syncToDatabase subnet moves', () => {
     expect(remaining[0]._id).toBe('old-row');
     expect(remaining[0].subnetId).toBe(newSubnet);
     expect(remaining[0].evmChainId).toBe(62786);
-    expect(remaining[0].validators).toEqual([{ nodeId: 'NodeID-kept' }]);
   });
 
   it('inserts a new folder without touching an unrelated chain', async () => {
