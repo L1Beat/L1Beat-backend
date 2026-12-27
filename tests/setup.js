@@ -30,7 +30,6 @@ jest.mock('../src/services/tpsService', () => ({
     { timestamp: Math.floor(Date.now() / 1000) - 86400, totalTps: 240.5, chainCount: 10 },
     { timestamp: Math.floor(Date.now() / 1000) - 172800, totalTps: 235.2, chainCount: 9 }
   ]),
-  updateCumulativeTxCount: jest.fn().mockResolvedValue(null),
   getTxCountHistory: jest.fn().mockResolvedValue([
     { timestamp: Math.floor(Date.now() / 1000) - 86400, value: 1000000 },
     { timestamp: Math.floor(Date.now() / 1000) - 172800, value: 950000 }

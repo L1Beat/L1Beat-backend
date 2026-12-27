@@ -1,8 +1,7 @@
 /**
  * Unit tests for TPS derivation in tpsService.updateTpsData.
  *
- * TPS is derived from the daily txCount already stored by txCountService (no
- * API call). These tests pin the derivation math:
+ * TPS is derived from the daily txCount already stored. These tests pin the derivation math:
  *   - completed day: tps = txCount / 86400
  *   - in-progress day: denominator floored to 1h so a tiny window can't spike
  *   - non-positive window (future timestamp): skipped
@@ -12,36 +11,13 @@
  * tpsService — here we exercise the real implementation against mocked models.
  */
 
-jest.mock('../src/models/tps', () => ({ bulkWrite: jest.fn(), deleteMany: jest.fn() }));
-jest.mock('../src/models/txCount', () => ({
-  find: jest.fn(),
-  deleteMany: jest.fn(),
-  countDocuments: jest.fn(),
-  updateMany: jest.fn()
-}));
-jest.mock('../src/models/rpcTxCountState', () => ({ updateOne: jest.fn(), deleteOne: jest.fn(), exists: jest.fn() }));
-jest.mock('../src/models/gasUsed', () => ({ updateMany: jest.fn() }));
-jest.mock('../src/models/maxTps', () => ({ updateMany: jest.fn() }));
-jest.mock('../src/models/feesPaid', () => ({ updateMany: jest.fn() }));
-jest.mock('../src/models/avgGasPrice', () => ({ updateMany: jest.fn() }));
-jest.mock('../src/models/activeAddresses', () => ({ updateMany: jest.fn() }));
-jest.mock('../src/models/rpcDayAddresses', () => ({ deleteMany: jest.fn() }));
+jest.mock('../src/models/tps', () => ({ bulkWrite: jest.fn() }));
+jest.mock('../src/models/txCount', () => ({ find: jest.fn() }));
 jest.mock('../src/models/cumulativeTxCount', () => ({}));
 jest.mock('../src/models/chain', () => ({ find: jest.fn() }));
-// cumulativeTxCount delegates to the shared factory; stub it so requiring
-// tpsService doesn't spin up a real metric service.
-jest.mock('../src/services/metricService', () => () => ({
-  updateData: jest.fn(),
-  updateAllChains: jest.fn(),
-  getHistory: jest.fn(),
-  getLatest: jest.fn(),
-  getNetworkHistory: jest.fn(),
-  getNetworkLatest: jest.fn()
-}));
 
 const TPS = require('../src/models/tps');
 const TxCount = require('../src/models/txCount');
-const RpcTxCountState = require('../src/models/rpcTxCountState');
 const tpsService = require('../src/services/tpsService');
 
 const NOW_SECONDS = 1_700_000_000;
@@ -141,108 +117,6 @@ describe('tpsService.updateTpsData derivation', () => {
 
     expect(result).toMatchObject({ success: true, recordsProcessed: 0 });
     expect(TPS.bulkWrite).not.toHaveBeenCalled();
-  });
-
-  it('drops a stale TPS series when the metrics API has no txCount for the chain', async () => {
-    TPS.deleteMany.mockResolvedValue({ deletedCount: 1 });
-    TxCount.countDocuments.mockResolvedValue(0);
-
-    const result = await tpsService.syncDerivedTps('7979', {
-      success: true,
-      notFound: true,
-      chainId: '7979',
-      recordsProcessed: 0
-    });
-
-    expect(result).toMatchObject({ success: true, notFound: true, recordsProcessed: 0 });
-    // The metrics API's rows are history: none are deleted.
-    expect(TxCount.deleteMany).not.toHaveBeenCalled();
-    expect(TPS.deleteMany).toHaveBeenCalledWith({ chainId: '7979' });
-    // Hands the chain to rpcTxCountService.
-    expect(RpcTxCountState.updateOne).toHaveBeenCalledWith(
-      { chainId: '7979' }, { $setOnInsert: { chainId: '7979' } }, { upsert: true }
-    );
-    expect(TPS.bulkWrite).not.toHaveBeenCalled();
-  });
-
-  it('keeps the metrics API\'s history on a 404 and still derives TPS from it', async () => {
-    TxCount.countDocuments.mockResolvedValue(400);
-    const getWritten = captureBulkWrite();
-    stubTxCountRows([{ timestamp: NOW_SECONDS - 2 * DAY, value: 172800 }]);
-
-    const result = await tpsService.syncDerivedTps('43114', { success: true, notFound: true });
-
-    expect(TxCount.deleteMany).not.toHaveBeenCalled();
-    expect(TPS.deleteMany).not.toHaveBeenCalled();
-    expect(result).toMatchObject({ success: true, notFound: true });
-    expect(getWritten()).toEqual([{ timestamp: NOW_SECONDS - 2 * DAY, value: 2 }]);
-  });
-
-  it('keeps RPC-counted txCount on a 404 and derives TPS from it', async () => {
-    TxCount.countDocuments.mockResolvedValue(30);
-    const getWritten = captureBulkWrite();
-    stubTxCountRows([{ timestamp: NOW_SECONDS - 2 * DAY, value: 86400 }]);
-
-    const result = await tpsService.syncDerivedTps('2366', { success: true, notFound: true });
-
-    expect(result).toMatchObject({ success: true, notFound: true, source: 'rpc' });
-    expect(TPS.deleteMany).not.toHaveBeenCalled();
-    expect(getWritten()).toEqual([{ timestamp: NOW_SECONDS - 2 * DAY, value: 1 }]);
-  });
-
-  it('hands a chain with stale metrics API data to RPC counting, keeping its history', async () => {
-    TxCount.countDocuments.mockResolvedValue(400);
-    captureBulkWrite();
-    stubTxCountRows([{ timestamp: NOW_SECONDS - 2 * DAY, value: 1 }]);
-
-    const result = await tpsService.syncDerivedTps('1510', { success: true, stale: true, recordsProcessed: 0 });
-
-    expect(result).toMatchObject({ success: true, stale: true, source: 'rpc' });
-    expect(RpcTxCountState.updateOne).toHaveBeenCalledWith(
-      { chainId: '1510' }, { $setOnInsert: { chainId: '1510' } }, { upsert: true }
-    );
-    expect(RpcTxCountState.deleteOne).not.toHaveBeenCalled();
-    expect(TxCount.deleteMany).not.toHaveBeenCalled();
-    expect(TPS.deleteMany).not.toHaveBeenCalled();
-  });
-
-  it.each([['stale', { stale: true }], ['a 404', { notFound: true }]])(
-    'never counts the C-Chain from RPC (%s)', async (label, result) => {
-      TxCount.countDocuments.mockResolvedValue(400);
-      captureBulkWrite();
-      stubTxCountRows([{ timestamp: NOW_SECONDS - 2 * DAY, value: 1 }]);
-
-      await tpsService.syncDerivedTps('43114', { success: true, recordsProcessed: 0, ...result });
-
-      expect(RpcTxCountState.updateOne).not.toHaveBeenCalled();
-      expect(TPS.deleteMany).not.toHaveBeenCalled();
-    }
-  );
-
-  it('stops RPC counting once the metrics API covers the chain again', async () => {
-    RpcTxCountState.exists.mockResolvedValue({ _id: 1 });
-    captureBulkWrite();
-    stubTxCountRows([{ timestamp: NOW_SECONDS - 2 * DAY, value: 1 }]);
-
-    await tpsService.syncDerivedTps('2366', { success: true, recordsProcessed: 30 });
-
-    expect(RpcTxCountState.deleteOne).toHaveBeenCalledWith({ chainId: '2366' });
-    for (const model of [TxCount, require('../src/models/feesPaid'), require('../src/models/activeAddresses')]) {
-      expect(model.updateMany).toHaveBeenCalledWith(
-        { chainId: '2366', source: 'rpc' }, { $unset: { source: 1 } }
-      );
-    }
-    // An RPC run still going may need its address sets.
-    expect(require('../src/models/rpcDayAddresses').deleteMany).not.toHaveBeenCalled();
-  });
-
-  it('keeps the RPC state when dropping the labels fails, so the next update retries', async () => {
-    RpcTxCountState.exists.mockResolvedValue({ _id: 1 });
-    TxCount.updateMany.mockRejectedValue(new Error('db down'));
-
-    await expect(tpsService.syncDerivedTps('2366', { success: true, recordsProcessed: 30 })).rejects.toThrow('db down');
-
-    expect(RpcTxCountState.deleteOne).not.toHaveBeenCalled();
   });
 
   it('returns a failure result (not a throw) when the write fails', async () => {

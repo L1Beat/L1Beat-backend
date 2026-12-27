@@ -85,12 +85,6 @@ describe('tpsService.extendCumulativeTxCount', () => {
     expect(CumulativeTxCount.bulkWrite).not.toHaveBeenCalled();
   });
 
-  it('leaves a total the API stores meanwhile', async () => {
-    stub([[0, 100], [1, 110]], [[1, 10], [2, 5]]);
-    CumulativeTxCount.bulkWrite.mockRejectedValueOnce(Object.assign(new Error('duplicate key'), { writeErrors: [{ code: 11000 }] }));
-    expect(await tpsService.extendCumulativeTxCount('1')).toMatchObject({ success: true });
-  });
-
   it('reports a database failure instead of throwing', async () => {
     stub([[0, 100], [1, 110]], [[1, 10], [2, 5]]);
     CumulativeTxCount.bulkWrite.mockRejectedValueOnce(new Error('db down'));

@@ -54,15 +54,6 @@ const config = {
         ), // At least 2s between requests
       },
     },
-    metrics: {
-      baseUrl: process.env.METRICS_API_BASE,
-      timeout: parseInt(process.env.METRICS_API_TIMEOUT || "30000"),
-      rateLimit: {
-        requestsPerMinute: parseInt(process.env.METRICS_RATE_LIMIT || "20"),
-        retryDelay: parseInt(process.env.METRICS_RETRY_DELAY || "2000"),
-        maxRetries: parseInt(process.env.METRICS_MAX_RETRIES || "3"),
-      },
-    },
     // L1Beat's own indexer, the source of C-Chain metrics.
     indexer: {
       baseUrl: process.env.INDEXER_API_BASE || "https://api.l1beat.io",

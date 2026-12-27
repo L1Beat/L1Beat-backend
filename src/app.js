@@ -13,27 +13,20 @@ const chainRoutes = require('./routes/chainRoutes');
 const Chain = require('./models/chain');
 const chainService = require('./services/chainService');
 const tpsRoutes = require('./routes/tpsRoutes');
-const tpsService = require('./services/tpsService');
 const rpcMetricsService = require('./services/rpcMetricsService');
 const indexerMetricsService = require('./services/indexerMetricsService');
 const treasuryService = require('./services/treasuryService');
 const TPS = require('./models/tps');
 const activeAddressesRoutes = require('./routes/activeAddressesRoutes');
-const activeAddressesService = require('./services/activeAddressesService');
 const txCountRoutes = require('./routes/txCountRoutes');
-const txCountService = require('./services/txCountService');
 const maxTpsRoutes = require('./routes/maxTpsRoutes');
-const maxTpsService = require('./services/maxTpsService');
 const cumulativeTxCountRoutes = require('./routes/cumulativeTxCountRoutes');
 const gasUsedRoutes = require('./routes/gasUsedRoutes');
-const gasUsedService = require('./services/gasUsedService');
 const avgGasPriceRoutes = require('./routes/avgGasPriceRoutes');
-const avgGasPriceService = require('./services/avgGasPriceService');
 const feesPaidRoutes = require('./routes/feesPaidRoutes');
 const metricsRoutes = require('./routes/metricsRoutes');
 const treasuryRoutes = require('./routes/treasuryRoutes');
 const publicApiRoutes = require('./routes/publicApiRoutes');
-const feesPaidService = require('./services/feesPaidService');
 const teleporterRoutes = require('./routes/teleporterRoutes');
 const validatorRoutes = require('./routes/validatorRoutes');
 const logger = require('./utils/logger');
@@ -204,24 +197,19 @@ app.get('/health/dependencies', async (req, res) => {
   };
 
   const mongoConnected = mongoose.connection.readyState === 1;
-  const [glacier, metrics] = await Promise.all([
-    probe('glacier', config.api && config.api.glacier && config.api.glacier.baseUrl),
-    probe('metrics', config.api && config.api.metrics && config.api.metrics.baseUrl)
-  ]);
+  const glacier = await probe('glacier', config.api && config.api.glacier && config.api.glacier.baseUrl);
 
-  // 'unconfigured' counts as unhealthy: GLACIER_API_BASE / METRICS_API_BASE are
-  // required, so a missing base URL is a real misconfiguration, not "fine".
+  // 'unconfigured' counts as unhealthy: GLACIER_API_BASE is required,
+  // so a missing base URL is a real misconfiguration, not "fine".
   const healthy = mongoConnected &&
-    glacier.status === 'reachable' &&
-    metrics.status === 'reachable';
+    glacier.status === 'reachable';
 
   const body = {
     status: healthy ? 'ok' : 'degraded',
     timestamp: new Date().toISOString(),
     dependencies: {
       mongodb: mongoConnected ? 'connected' : 'disconnected',
-      glacier,
-      metrics
+      glacier
     }
   };
   const statusCode = healthy ? 200 : 503;
@@ -269,33 +257,9 @@ const initializeDataUpdates = async () => {
             }
           }
 
-          // Fetch metrics if evmChainId is available
-          const chainIdForTps = dbChain.evmChainId;
-          if (chainIdForTps && /^\d+$/.test(String(chainIdForTps))) {
-            const id = String(chainIdForTps);
-            logger.debug(`[METRICS] Fetching metrics for ${dbChain.chainName} (evmChainId: ${id})`);
-
-            // Independent fetches run concurrently. Daily txCount is included
-            // because TPS is derived from it (no separate TPS fetch). A 404
-            // drops any stale TPS series instead of writing 0.00.
-            const txCountUpdate = txCountService.updateTxCountData(id);
-            await Promise.all([
-              tpsService.updateCumulativeTxCount(id),
-              txCountUpdate,
-              gasUsedService.updateGasUsedData(id),
-              avgGasPriceService.updateAvgGasPriceData(id),
-              feesPaidService.updateFeesPaidData(id)
-            ]);
-            await tpsService.syncDerivedTps(id, await txCountUpdate);
-
-            logger.info(`[INIT] Completed all metrics for ${dbChain.chainName}`);
-          } else {
-            logger.debug(`Skipping TPS/TxCount fetch for chain ${dbChain.chainName} - no valid numeric evmChainId`);
-          }
-          
           return { success: true, chain: dbChain.chainName };
         } catch (error) {
-          logger.error(`[GLACIER] Error updating validators/metrics for ${dbChain.chainName}:`, {
+          logger.error(`[GLACIER] Error updating validators for ${dbChain.chainName}:`, {
             message: error.message,
             chainId: dbChain.chainId
           });
@@ -371,11 +335,11 @@ const initializeDataUpdates = async () => {
   // Set up scheduled updates for both production and development
   logger.info('Setting up update schedules...');
 
-  // Chain and TPS updates every hour
+  // Validator updates every hour
   cron.schedule(config.cron.chainUpdate, async () => {
     const cronStartTime = Date.now();
     try {
-      logger.info(`[CRON] Starting scheduled validator and metrics update at ${new Date().toISOString()}`);
+      logger.info(`[CRON] Starting scheduled validator update at ${new Date().toISOString()}`);
 
       // Fetch registry chains from database
       const dbChains = await Chain.find({ 'registryMetadata.source': 'l1-registry' });
@@ -393,41 +357,6 @@ const initializeDataUpdates = async () => {
 
               if (validators && validators.length > 0) {
                 await chainService.updateValidatorsOnly(dbChain.subnetId, validators);
-              }
-            }
-
-            // Update all metrics if evmChainId is available
-            const chainIdForTps = dbChain.evmChainId;
-            if (chainIdForTps && /^\d+$/.test(String(chainIdForTps))) {
-              const id = String(chainIdForTps);
-
-              // These metrics each fetch independently and own a separate rate
-              // limit budget, so run them concurrently rather than one-by-one.
-              const txCountUpdate = txCountService.updateTxCountData(id);
-              const metricResults = await Promise.all([
-                maxTpsService.updateMaxTpsData(id),
-                tpsService.updateCumulativeTxCount(id),
-                txCountUpdate,
-                activeAddressesService.updateActiveAddressesData(id),
-                gasUsedService.updateGasUsedData(id),
-                avgGasPriceService.updateAvgGasPriceData(id),
-                feesPaidService.updateFeesPaidData(id)
-              ]);
-
-              // TPS is derived from the daily txCount fetched just above, so it
-              // runs after txCountService has stored it (no extra API call).
-              // A 404 removes a stale 0.00 series instead of rewriting it.
-              const tpsResult = await tpsService.syncDerivedTps(id, await txCountUpdate);
-
-              // Surface metric-level failures instead of always reporting
-              // success: the metric services return { success: false } (they do
-              // not throw) when every retry fails.
-              const failed = [...metricResults, tpsResult].filter(r => r && r.success === false);
-              if (failed.length > 0) {
-                logger.warn(`[CRON] ${dbChain.chainName}: ${failed.length} of 8 metric updates failed`, {
-                  errors: failed.map(r => r.error).filter(Boolean)
-                });
-                return { success: false, chain: dbChain.chainName, failedMetrics: failed.length };
               }
             }
 
@@ -449,10 +378,10 @@ const initializeDataUpdates = async () => {
 
       const cronDuration = ((Date.now() - cronStartTime) / 1000 / 60).toFixed(2);
       logger.info(`[CRON] Completed update cycle in ${cronDuration} minutes (${successCount} succeeded, ${failureCount} failed)`);
-      logger.info(`[CRON] Updated ${successCount} chains with validators, TPS, Max TPS, TxCount, Active Addresses, Gas Used, Avg Gas Price, and Fees Paid data`);
+      logger.info(`[CRON] Updated ${successCount} chains with validators`);
     } catch (error) {
       const cronDuration = ((Date.now() - cronStartTime) / 1000 / 60).toFixed(2);
-      logger.error(`[CRON] Validator/Metrics update failed after ${cronDuration} minutes:`, error);
+      logger.error(`[CRON] Validator update failed after ${cronDuration} minutes:`, error);
     }
   });
 
@@ -488,8 +417,7 @@ const initializeDataUpdates = async () => {
     }
   });
 
-  // Daily metrics from chain RPCs for chains the metrics API doesn't cover.
-  // At :15 so it runs after the hourly metrics update has flagged those chains.
+  // Daily L1 metrics from the chains' own RPCs.
   cron.schedule('15 * * * *', async () => {
     try {
       await rpcMetricsService.updateAllChains();
@@ -770,8 +698,7 @@ const PORT = process.env.PORT || 5001;
 
 // Check for required environment variables before starting
 const requiredEnvVars = [
-  'GLACIER_API_BASE',
-  'METRICS_API_BASE'
+  'GLACIER_API_BASE'
 ];
 
 const missingEnvVars = requiredEnvVars.filter(varName => !process.env[varName]);
