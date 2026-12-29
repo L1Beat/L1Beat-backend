@@ -590,6 +590,48 @@ describe('rpcMetricsService.updateChain', () => {
     expect(written(TxCount)[TODAY - DAY].value).toBe(txOf(0, 119));
   });
 
+  // Fail the last receipts call of any batch asking for more than `max` blocks.
+  const limitReceipts = (max) => {
+    const real = axios.post.getMockImplementation();
+    axios.post.mockImplementation(async (url, body) => {
+      const response = await real(url, body);
+      if (body[0].method === 'eth_getBlockReceipts' && body.length > max) {
+        const { id } = body[body.length - 1];
+        response.data[id] = { id, error: { code: -32003, message: 'response too large' } };
+      }
+      return response;
+    });
+  };
+
+  it('asks for fewer blocks when their receipts together are too large', async () => {
+    const times = [];
+    for (let n = 0; n < 120; n++) times.push(TODAY - DAY + n);
+    times.push(TODAY + 1);
+    fakeChain(times);
+    limitReceipts(20);
+    stubState({ lastBlock: -1, lastTimestamp: null, dayTimestamp: TODAY - DAY, day: totals() });
+
+    const result = await updateChain('1', 'https://large-receipts.example', { now: NOW });
+
+    expect(result).toMatchObject({ success: true, blocksCounted: 121 });
+    expect(written(TxCount)[TODAY - DAY].value).toBe(txOf(0, 119));
+    expect(written(ActiveAddresses)[TODAY - DAY].value).toBe(activeOf(0, 119));
+  });
+
+  it('gives up when even the smallest batch is too large', async () => {
+    const times = [];
+    for (let n = 0; n < 50; n++) times.push(TODAY - DAY + n);
+    fakeChain(times);
+    limitReceipts(0);
+    stubState({ lastBlock: -1, lastTimestamp: null, dayTimestamp: TODAY - DAY, day: totals() });
+    instantWaits();
+
+    const result = await updateChain('1', 'https://huge-receipts.example', { now: NOW });
+
+    expect(result).toMatchObject({ success: false, blocksCounted: 0 });
+    expect(TxCount.bulkWrite).not.toHaveBeenCalled();
+  });
+
   it('stops at the deadline, keeping progress and not closing days', async () => {
     const times = [];
     for (let n = 0; n < 50; n++) times.push(TODAY - 3 * DAY + n);
