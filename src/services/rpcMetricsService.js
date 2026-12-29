@@ -143,6 +143,8 @@ async function sendBatch(url, calls) {
         if (!r || r.error || r.result === undefined) {
           const error = new Error(`${call[0]} failed: ${r && r.error ? r.error.message : 'missing result'}`);
           error.rpcCode = r && r.error ? r.error.code : undefined;
+          // The answers together passed the RPC's size limit: fewer may fit.
+          error.batchTooLarge = calls.length > MIN_BATCH_SIZE && /response too large/i.test(error.message);
           throw error;
         }
         return r.result;
