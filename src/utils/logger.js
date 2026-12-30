@@ -8,18 +8,37 @@ if (!fs.existsSync(logsDir)) {
   fs.mkdirSync(logsDir);
 }
 
-// Safe JSON stringify that handles circular references
+// A failed HTTP request's error holds the whole request, including API keys in
+// its headers. Log what failed (method, URL without its query, status) instead.
+const dropRequestDetails = (value) => {
+  if (!value.config || !value.config.headers) return value;
+  const { config, request, response, headers, data, ...rest } = value;
+  const status = rest.status ?? response?.status;
+  return {
+    ...rest,
+    ...(value.message && { message: value.message }),
+    ...(status && { status }),
+    method: config.method,
+    url: String(config.url).split('?')[0]
+  };
+};
+
+const SECRET_NAME = /api[-_]?key|authorization|cookie/i;
+
+// Safe JSON stringify that handles circular references and leaves out secrets
 const safeStringify = (obj, indent = 2) => {
   let cache = [];
   const retVal = JSON.stringify(
     obj,
     (key, value) => {
+      if (SECRET_NAME.test(key) && typeof value === 'string') return '[Redacted]';
       if (typeof value === 'object' && value !== null) {
         // Check for circular reference
         if (cache.includes(value)) {
           return '[Circular Reference]';
         }
         cache.push(value);
+        return dropRequestDetails(value);
       }
       return value;
     },
