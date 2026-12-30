@@ -1,6 +1,6 @@
 # systemd unit for the L1Beat backend on the Hetzner box (same host as Icicle).
 # Install: sudo cp deploy/l1beat-backend.service /etc/systemd/system/
-# Secrets (PROD_MONGODB_URI, GLACIER_API_KEY, UPDATE_API_KEY, ADMIN_API_KEY)
+# Secrets (PROD_MONGODB_URI, UPDATE_API_KEY, ADMIN_API_KEY)
 # live in /etc/l1beat-backend.env, mode 600.
 [Unit]
 Description=L1Beat backend (Express + MongoDB)

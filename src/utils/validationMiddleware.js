@@ -83,21 +83,6 @@ const validators = {
   // Treasury routes
   getTreasuriesHistory: [validationRules.days],
 
-  // Teleporter routes
-  getDailyCrossChainMessageCount: [],
-
-  // Weekly teleporter routes
-  getWeeklyCrossChainMessageCount: [],
-
-  // Historical daily teleporter routes
-  getHistoricalDailyData: [
-    query("days")
-      .optional()
-      .isInt({ min: 1, max: 90 })
-      .withMessage("Days must be an integer between 1 and 90")
-      .toInt(),
-  ],
-
   // Generic chainId parameter validator
   getChainIdParam: [validationRules.chainId],
 
