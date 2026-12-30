@@ -25,7 +25,6 @@ const feesPaidRoutes = require('./routes/feesPaidRoutes');
 const metricsRoutes = require('./routes/metricsRoutes');
 const treasuryRoutes = require('./routes/treasuryRoutes');
 const publicApiRoutes = require('./routes/publicApiRoutes');
-const teleporterRoutes = require('./routes/teleporterRoutes');
 const logger = require('./utils/logger');
 const blogRoutes = require('./routes/blogRoutes');
 const authorRoutes = require('./routes/authorRoutes');
@@ -194,19 +193,15 @@ app.get('/health/dependencies', async (req, res) => {
   };
 
   const mongoConnected = mongoose.connection.readyState === 1;
-  const glacier = await probe('glacier', config.api && config.api.glacier && config.api.glacier.baseUrl);
-
-  // 'unconfigured' counts as unhealthy: GLACIER_API_BASE is required,
-  // so a missing base URL is a real misconfiguration, not "fine".
-  const healthy = mongoConnected &&
-    glacier.status === 'reachable';
+  const indexer = await probe('indexer', config.api.indexer.baseUrl);
+  const healthy = mongoConnected && indexer.status === 'reachable';
 
   const body = {
     status: healthy ? 'ok' : 'degraded',
     timestamp: new Date().toISOString(),
     dependencies: {
       mongodb: mongoConnected ? 'connected' : 'disconnected',
-      glacier
+      indexer
     }
   };
   const statusCode = healthy ? 200 : 503;
@@ -262,46 +257,12 @@ const initializeDataUpdates = async () => {
       });
     }
 
-    // Initial teleporter data update
-    logger.info('[TELEPORTER INIT] Updating initial daily teleporter data...');
-    const teleporterService = require('./services/teleporterService');
-    await teleporterService.updateTeleporterData();
-
-    // Initialize weekly data if needed
-    if (config.initWeeklyData) {
-      logger.info('[TELEPORTER INIT] Initializing weekly teleporter data...');
-      (async () => {
-        try {
-          // Update weekly data
-          await teleporterService.updateWeeklyData();
-          logger.info('[TELEPORTER INIT] Weekly data initialization completed');
-        } catch (error) {
-          logger.error('[TELEPORTER INIT] Error initializing weekly data:', {
-            message: error.message,
-            stack: error.stack
-          });
-        }
-      })();
-    }
-
   } catch (error) {
     logger.error('Initialization error:', error);
   }
 
   // Set up scheduled updates for both production and development
   logger.info('Setting up update schedules...');
-
-  // Teleporter data updates every hour
-  cron.schedule(config.cron.teleporterUpdate, async () => {
-    try {
-      logger.info(`[CRON TELEPORTER DAILY] Starting scheduled daily teleporter update at ${new Date().toISOString()}`);
-      const teleporterService = require('./services/teleporterService');
-      await teleporterService.updateTeleporterData();
-      logger.info('[CRON TELEPORTER DAILY] Daily teleporter update completed');
-    } catch (error) {
-      logger.error('[CRON TELEPORTER DAILY] Daily teleporter update failed:', error);
-    }
-  });
 
   // Blog RSS sync every 12 hours
   cron.schedule(config.cron.blogSync, async () => {
@@ -341,31 +302,6 @@ const initializeDataUpdates = async () => {
     }
   });
 
-  // Weekly teleporter data updates once a day
-  cron.schedule('0 0 * * *', async () => {
-    try {
-      logger.info(`[CRON TELEPORTER WEEKLY] Starting scheduled weekly teleporter update at ${new Date().toISOString()}`);
-      const teleporterService = require('./services/teleporterService');
-
-      // Check if there's already an update in progress
-      const { TeleporterUpdateState, TeleporterMessage } = require('./models/teleporterMessage');
-      const existingUpdate = await TeleporterUpdateState.findOne({
-        updateType: 'weekly',
-        state: 'in_progress'
-      });
-
-      if (existingUpdate) {
-        logger.info('[CRON TELEPORTER WEEKLY] Weekly teleporter update already in progress, skipping scheduled update');
-        return;
-      }
-
-      await teleporterService.updateWeeklyData();
-      logger.info('[CRON TELEPORTER WEEKLY] Weekly teleporter update completed');
-    } catch (error) {
-      logger.error('[CRON TELEPORTER WEEKLY] Weekly teleporter update failed:', error);
-    }
-  });
-
   // Registry sync once a day at 3 AM
   cron.schedule('0 3 * * *', async () => {
     try {
@@ -387,13 +323,6 @@ connectDB().then(async () => {
     try {
       // Remove legacy chains that shouldn't be in the API
       await removeLegacyChains();
-
-      // Ensure unique indexes exist (migrates old non-unique collections)
-      // This is critical - without unique index, concurrent updates can corrupt data
-      await ensureTeleporterUniqueIndex();
-
-      // First, check for and fix any stale teleporter updates
-      await fixStaleUpdates();
 
       // Then continue with normal initialization
       initializeDataUpdates();
@@ -428,119 +357,6 @@ async function removeLegacyChains() {
   }
 }
 
-/**
- * Helper function to ensure unique index on updateType exists
- * This handles migration for existing collections that might have duplicates
- * Uses a retry loop to handle potential race conditions during cleanup
- */
-async function ensureTeleporterUniqueIndex() {
-  const { TeleporterUpdateState } = require('./models/teleporterMessage');
-  const maxRetries = 3;
-
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
-    try {
-      logger.info(`Verifying TeleporterUpdateState unique index (attempt ${attempt}/${maxRetries})...`);
-
-      // 1. Find and remove duplicates
-      const duplicates = await TeleporterUpdateState.aggregate([
-        {
-          $group: {
-            _id: "$updateType",
-            count: { $sum: 1 },
-            ids: { $push: "$_id" }
-          }
-        },
-        {
-          $match: {
-            count: { $gt: 1 }
-          }
-        }
-      ]);
-
-      for (const dup of duplicates) {
-        logger.warn(`Found duplicates for updateType ${dup._id}, cleaning up...`);
-        // Keep the most recently updated one
-        const docs = await TeleporterUpdateState.find({ _id: { $in: dup.ids } })
-          .sort({ lastUpdatedAt: -1 });
-        
-        const [keep, ...remove] = docs;
-        if (remove.length > 0) {
-          await TeleporterUpdateState.deleteMany({ _id: { $in: remove.map(d => d._id) } });
-          logger.info(`Removed ${remove.length} duplicate documents for ${dup._id}`);
-        }
-      }
-
-      // 2. Explicitly sync indexes to ensure unique constraint is applied
-      await TeleporterUpdateState.syncIndexes();
-      logger.info('TeleporterUpdateState indexes synced successfully');
-      return;
-
-    } catch (error) {
-      logger.warn(`Error ensuring teleporter unique index (attempt ${attempt}): ${error.message}`);
-      
-      // If we've exhausted retries, throw to prevent server from running with corrupted state
-      if (attempt === maxRetries) {
-        logger.error('Failed to ensure unique index after multiple attempts:', error);
-        throw new Error(`Critical: Failed to ensure TeleporterUpdateState unique index after ${maxRetries} attempts. ` +
-          'Server cannot safely start without this constraint. Manual intervention required.');
-      } else {
-        // Wait a bit before retrying to let any race conditions settle
-        await new Promise(resolve => setTimeout(resolve, 1000));
-      }
-    }
-  }
-}
-
-/**
- * Helper function to check for and fix any stale teleporter updates
- * This ensures we don't get stuck with in_progress updates that never complete
- */
-async function fixStaleUpdates() {
-  try {
-    logger.info('Checking for stale teleporter updates on startup...');
-
-    // Import required models
-    const { TeleporterUpdateState } = require('./models/teleporterMessage');
-
-    // Find any in_progress updates
-    const inProgressUpdates = await TeleporterUpdateState.find({
-      state: 'in_progress'
-    });
-
-    // After server restart, ALL in_progress states are stale
-    // The processes that owned them are gone - no time-based check needed
-    if (inProgressUpdates.length > 0) {
-      logger.warn(`Found ${inProgressUpdates.length} in_progress teleporter updates on startup, marking as failed`, {
-        updates: inProgressUpdates.map(u => ({
-          type: u.updateType,
-          startedAt: u.startedAt,
-          lastUpdatedAt: u.lastUpdatedAt,
-          timeSinceLastUpdate: Math.round((Date.now() - new Date(u.lastUpdatedAt).getTime()) / (60 * 1000)) + ' minutes'
-        }))
-      });
-
-      // Mark all in_progress updates as failed (their processes are gone after restart)
-      for (const update of inProgressUpdates) {
-        update.state = 'failed';
-        update.lastUpdatedAt = new Date();
-        update.error = {
-          message: 'Server restarted while update was in progress',
-          details: `Update process was terminated by server restart`
-        };
-        await update.save();
-        logger.info(`Marked ${update.updateType} update as failed (server restart)`, {
-          startedAt: update.startedAt,
-          lastUpdatedAt: update.lastUpdatedAt
-        });
-      }
-    } else {
-      logger.info('No in_progress teleporter updates found on startup');
-    }
-  } catch (error) {
-    logger.error('Error checking for stale updates:', error);
-  }
-}
-
 // Routes
 app.use('/api', chainRoutes);
 app.use('/api', tpsRoutes);
@@ -553,7 +369,6 @@ app.use('/api', feesPaidRoutes);
 app.use('/api', metricsRoutes);
 app.use('/api', treasuryRoutes);
 app.use('/api', cumulativeTxCountRoutes);
-app.use('/api', teleporterRoutes);
 app.use('/api', blogRoutes);
 app.use('/api/authors', authorRoutes);
 
@@ -600,20 +415,6 @@ app.use('*', (req, res) => {
 });
 
 const PORT = process.env.PORT || 5001;
-
-// Check for required environment variables before starting
-const requiredEnvVars = [
-  'GLACIER_API_BASE'
-];
-
-const missingEnvVars = requiredEnvVars.filter(varName => !process.env[varName]);
-if (missingEnvVars.length > 0) {
-  logger.error('Missing required environment variables:', {
-    missing: missingEnvVars.join(', ')
-  });
-  logger.error('Please check your .env file and make sure these variables are set.');
-  // Still allow the server to start (for development convenience)
-}
 
 // Export the app so tests (supertest) can mount it without binding a port.
 module.exports = app;

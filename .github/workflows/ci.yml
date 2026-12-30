@@ -57,8 +57,6 @@ jobs:
         env:
           NODE_ENV: test
           DEV_MONGODB_URI: mongodb://localhost:27017/l1beat-test
-          GLACIER_API_BASE: https://glacier-api.avax.network/v1
-          GLACIER_API_KEY: ${{ secrets.GLACIER_API_KEY }}
           DEFILLAMA_API_BASE: https://api.llama.fi/v2
           SUBSTACK_RSS_URL: https://l1beat.substack.com/feed
           FRONTEND_URL: http://localhost:5173

@@ -143,16 +143,3 @@ The following environment variables are required for the application to function
 ### Database Configuration
 - `DEV_MONGODB_URI` - MongoDB connection URI for development environment
 - `PROD_MONGODB_URI` - MongoDB connection URI for production environment
-
-### API Keys
-- `GLACIER_API_KEY` - API key for Glacier API with increased rate limits
-
-### External API Configuration
-- `GLACIER_API_BASE` - Base URL for the Glacier API
-- `GLACIER_API_TIMEOUT` - Timeout for Glacier API requests in milliseconds (default: 30000)
-
-### Glacier API Rate Limiting (Optional)
-- `GLACIER_RATE_LIMIT` - Limit for Glacier API requests per minute (default: 10)
-- `GLACIER_RETRY_DELAY` - Initial delay before retrying Glacier API requests in milliseconds (default: 5000)
-- `GLACIER_MAX_RETRIES` - Maximum number of retries for Glacier API requests (default: 5)
-- `GLACIER_MIN_DELAY` - Minimum delay between Glacier API requests in milliseconds (default: 2000) 

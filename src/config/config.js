@@ -33,19 +33,6 @@ const config = {
 
   // External APIs
   api: {
-    glacier: {
-      baseUrl: process.env.GLACIER_API_BASE,
-      apiKey: process.env.GLACIER_API_KEY, // API key for increased rate limits
-      timeout: parseInt(process.env.GLACIER_API_TIMEOUT || "30000"),
-      rateLimit: {
-        requestsPerMinute: parseInt(process.env.GLACIER_RATE_LIMIT || "10"), // Conservative limit by default
-        retryDelay: parseInt(process.env.GLACIER_RETRY_DELAY || "5000"), // Start with 5s delay
-        maxRetries: parseInt(process.env.GLACIER_MAX_RETRIES || "5"), // Match the MAX_RETRIES in TeleporterService
-        minDelayBetweenRequests: parseInt(
-          process.env.GLACIER_MIN_DELAY || "2000"
-        ), // At least 2s between requests
-      },
-    },
     // L1Beat's own indexer, the source of C-Chain metrics.
     indexer: {
       baseUrl: process.env.INDEXER_API_BASE || "https://api.l1beat.io",
@@ -91,7 +78,6 @@ const config = {
   // Cron schedules
   cron: {
     tpsVerification: "*/15 * * * *", // Every 15 minutes
-    teleporterUpdate: "0 * * * *", // Every hour
   },
 
   // Cache TTLs (in milliseconds)
@@ -99,7 +85,6 @@ const config = {
     chains: 5 * 60 * 1000, // 5 minutes
     tps: 5 * 60 * 1000, // 5 minutes
     txCount: 5 * 60 * 1000, // 5 minutes
-    teleporter: 5 * 60 * 1000, // 5 minutes
   },
 
   // Blog/Substack integration
@@ -117,7 +102,6 @@ const config = {
   // Update your existing cron object:
   cron: {
     tpsVerification: "*/15 * * * *", // Every 15 minutes
-    teleporterUpdate: "0 * * * *", // Every hour
     blogSync: "0 */12 * * *", // Every 12 hours
   },
 
@@ -126,7 +110,6 @@ const config = {
     chains: 5 * 60 * 1000, // 5 minutes
     tps: 5 * 60 * 1000, // 5 minutes
     txCount: 5 * 60 * 1000, // 5 minutes
-    teleporter: 5 * 60 * 1000, // 5 minutes
     blog: 10 * 60 * 1000, // 10 minutes
   },
 };
